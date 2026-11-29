@@ -24,6 +24,8 @@ import {
   sha256Digest,
 } from "../src/oll/handoff-v2";
 import { computeActionIdV3, computeHandoffDigestV3 } from "../src/oll/handoff-v3";
+import { readNightlyRuleActivations } from "../src/oll/nightly-rule-activations";
+import { nightlyBatchDirectory } from "../src/oll/nightly-state-store";
 import { applyLegacyRethinkCompatibilityAction } from "../src/oll/legacy-compatibility";
 
 const roots: string[] = [];
@@ -416,9 +418,32 @@ describe("PR 4 deterministic applicator", () => {
     expect(JSON.parse(readFileSync(join(rulesDir, `${originalId}.json`), "utf8"))).toMatchObject({ status: "suspended", revision: 3 });
 
     nextRun(env);
+    const creationBatch = env.expected.batchId;
+    const activationBatch = "nightly-2026-08-13T00:40:00.000Z";
+    env.expected.batchId = activationBatch;
     installHandoff(env, makeRuleActionHandoff(env, "activate_rule", { ruleId: originalId, expectedRuleRevision: 3 }));
-    expect(apply(env).dispositions[0].disposition).toBe("verified");
-    expect(JSON.parse(readFileSync(join(rulesDir, `${originalId}.json`), "utf8"))).toMatchObject({ status: "active", revision: 4 });
+    const reactivation = apply(env);
+    expect(reactivation.dispositions[0].disposition).toBe("verified");
+    expect(JSON.parse(readFileSync(join(rulesDir, `${originalId}.json`), "utf8"))).toMatchObject({
+      status: "active", revision: 4, rolloutBatchId: creationBatch,
+    });
+
+    const directory = nightlyBatchDirectory(join(env.stateRoot, "oll-nightly"), activationBatch);
+    const registry = { registryDigest: sha256Digest("registry"), configDigest: sha256Digest("config") };
+    write(join(directory, "batch.json"), {
+      ...registry, batchId: activationBatch, status: "completed", activeWorkspace: null,
+      failed: [], workspaceQueue: [env.expected.workspaceId], completed: [env.expected.workspaceId],
+    });
+    write(join(directory, "registry-snapshot.json"), {
+      ...registry, schema: "oll.workspace-registry-snapshot.v1", quarantined: [],
+      entries: [{ workspaceId: env.expected.workspaceId, workspacePath: env.workspace, config: {} }],
+    });
+    write(join(directory, "events", "00000001-completed.json"), {
+      schema: "oll.nightly-batch-event.v1", sequence: 1, batchId: activationBatch,
+      workspaceId: env.expected.workspaceId, runId: env.expected.runId, transition: "completed",
+      details: { projectionDigest: reactivation.projectionDigest },
+    });
+    expect(readNightlyRuleActivations(env.stateRoot, activationBatch)).toEqual({ status: "confirmed", count: 1 });
 
     nextRun(env);
     installHandoff(env, makeRuleActionHandoff(env, "supersede_rule", {

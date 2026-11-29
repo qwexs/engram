@@ -9,6 +9,7 @@ import {
   NightlyDispatchPendingError,
 } from "../src/oll/deployment-runtime";
 import { runNightlyCoordinator } from "../src/oll/nightly-coordinator";
+import { readNightlyRuleActivations } from "../src/oll/nightly-rule-activations";
 import { nightlyRunResult } from "../src/oll/nightly-run-result";
 
 const command = process.argv[2];
@@ -68,7 +69,8 @@ try {
       reconciliationCompletedExternally: values["reconciliation-completed-externally"] === true,
     });
     const outcome = nightlyRunResult(report);
-    console.log(JSON.stringify(outcome.result));
+    const ruleActivations = readNightlyRuleActivations(stateRoot, report.batchId);
+    console.log(JSON.stringify({ ...outcome.result, report: { ...report, ruleActivations } }));
     process.exitCode = outcome.exitCode;
   } else throw new Error("use run or ack");
 } catch (error: any) {

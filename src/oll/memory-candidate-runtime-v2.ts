@@ -273,6 +273,12 @@ function buildEffects(operationId: Digest, action: RethinkActionV3, revisions: R
   return [proposal, review];
 }
 
+export function candidateApplyOperationId(handoffDigest: Digest, candidateRevisions: Readonly<Record<string, number>>): Digest {
+  return sha256Digest(canonicalizeJcs({
+    schema: "oll.memory-candidate-apply-operation.v1", handoffDigest, candidateRevisions,
+  }));
+}
+
 function buildPlan(options: {
   workspace: string;
   workspaceId: string;
@@ -300,7 +306,7 @@ function buildPlan(options: {
     candidateScopes[candidateId] = projection.cluster.effectiveScope;
     evidenceDigests[candidateId] = projection.cluster.evidenceSetDigest;
   }
-  const operationId = sha256Digest(canonicalizeJcs({ schema: "oll.memory-candidate-apply-operation.v1", handoffDigest: options.handoff.handoffDigest, candidateRevisions }));
+  const operationId = candidateApplyOperationId(options.handoff.handoffDigest, candidateRevisions);
   const effects = actions.flatMap((action) => {
     const revisions = Object.fromEntries(action.payload.sourceCandidates.map((id) => [id, candidateRevisions[id]]));
     return buildEffects(operationId, action, revisions, options.optimisticApply === true);

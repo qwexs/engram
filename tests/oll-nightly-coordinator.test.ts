@@ -16,6 +16,7 @@ import {
   candidateScopeRegistryDigestV1,
   type CandidateScopeRegistryV1,
 } from "../src/oll/memory-candidate-contracts-v2";
+import { readNightlyRuleActivations } from "../src/oll/nightly-rule-activations";
 import { nightlyRunResult } from "../src/oll/nightly-run-result";
 import { acknowledgeRuleActivationNotification, listPendingRuleActivationNotifications } from "../src/oll/adaptation-store";
 import { FakeNightlyRuntime } from "./fixtures/oll-nightly/fake-runtime";
@@ -253,6 +254,7 @@ describe("PR 5 strict FIFO nightly coordinator", () => {
     const report = await runNightlyCoordinator(coordinatorOptions(env, runtime));
     expect(report).toMatchObject({ status: "completed", completed: ["alpha"], skipped: ["alpha"], spawned: 0 });
     expect(runtime.events).toEqual([]);
+    expect(readNightlyRuleActivations(env.stateRoot, report.batchId)).toEqual({ status: "confirmed", count: 0 });
   });
 
   test("runtime-path quarantine stays visible in the report while healthy idle workspaces continue", async () => {
@@ -517,6 +519,7 @@ describe("PR 5 strict FIFO nightly coordinator", () => {
     const notifications = readdirSync(outbox).map(name => read(join(outbox, name)));
     if (partial) {
       expect(nightlyRunResult(result).exitCode).toBe(1);
+      expect(readNightlyRuleActivations(env.stateRoot, result.batchId)).toMatchObject({ status: "unconfirmed", count: null });
       expect(result.failureDetails).toEqual([{ workspaceId: "beta", reason: "handoff_timeout", attempt: 2, runId: expect.any(String) }]);
       expect(notifications).toHaveLength(1);
       expect(notifications[0].targetSession).toBe(topics[1].session);
@@ -525,6 +528,11 @@ describe("PR 5 strict FIFO nightly coordinator", () => {
       return;
     }
     expect(notifications).toHaveLength(2);
+    expect(readNightlyRuleActivations(env.stateRoot, result.batchId)).toEqual({ status: "confirmed", count: 2 });
+    const auditDir = join(oll, "audit");
+    const activationReceipt = readdirSync(auditDir).find(name => read(join(auditDir, name)).type === "rule_optimistic_activated")!;
+    rmSync(join(auditDir, activationReceipt));
+    expect(readNightlyRuleActivations(env.stateRoot, result.batchId)).toMatchObject({ status: "unconfirmed", count: null });
     for (const topic of topics) {
       const rule = rules.find(rule => rule.scope.subject === topic.subject && rule.rule === topic.statements.at(-1));
       expect(rule).toMatchObject({ status: "active", scope: { level: "domain", subject: topic.subject } });
@@ -595,6 +603,7 @@ describe("PR 5 strict FIFO nightly coordinator", () => {
     expect(readdirSync(rulesDir)).toHaveLength(1);
     expect(JSON.parse(readFileSync(join(rulesDir, readdirSync(rulesDir)[0]), "utf8"))).toMatchObject({ status: "proposed" });
     expect(readdirSync(join(env.workspaces.alpha, "memory-state", "oll", "reviews"))).toHaveLength(1);
+    expect(readNightlyRuleActivations(env.stateRoot, report.batchId)).toEqual({ status: "confirmed", count: 0 });
   });
 
   test("accepts fleet reconciliation evidence from the deployment wrapper without reconciling the canary twice", async () => {

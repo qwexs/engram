@@ -59,6 +59,7 @@ export interface DispatchAcknowledgementV1 {
   runtimeLabel: string;
   resolvedModel: string;
   dispatchRef: string;
+  error?: string;
 }
 
 export interface HandoffWaitResultV1 {

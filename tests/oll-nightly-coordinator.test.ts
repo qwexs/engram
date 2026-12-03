@@ -6,6 +6,7 @@ import type { NightlySpawnRequestV1, RegistrySnapshotV1, WorkspaceRegistryAdapte
 import { canonicalizeJcs, computeHandoffDigest, sha256Digest } from "../src/oll/handoff-v2";
 import { computeActionIdV3, computeHandoffDigestV3, type RethinkHandoffV3 } from "../src/oll/handoff-v3";
 import { runNightlyCoordinator } from "../src/oll/nightly-coordinator";
+import { DurableTrustedNightlyRuntime, FileDispatchTransport, NightlyDispatchPendingError } from "../src/oll/deployment-runtime";
 import { nightlyBatchDirectory } from "../src/oll/nightly-state-store";
 import { readCandidateProjectionV1 } from "../src/oll/memory-candidate-store-v2";
 import { candidateRuntimePathsV1 } from "../src/oll/memory-candidate-runtime-v2";
@@ -237,6 +238,43 @@ afterEach(() => {
 });
 
 describe("PR 5 strict FIFO nightly coordinator", () => {
+  test("resumes a pre-spawn refusal, preserves completed neighbors and finishes partially", async () => {
+    const env = environment([{ id: "alpha" }, { id: "beta" }, { id: "gamma" }]);
+    const transport = new FileDispatchTransport(env.stateRoot, () => NOW);
+    const durable = new DurableTrustedNightlyRuntime(transport, () => NOW);
+    const runtime = successRuntime();
+    const spawnSuccessful = runtime.spawn.bind(runtime);
+    runtime.spawn = request => request.workspaceId === "beta" ? durable.spawn(request) : spawnSuccessful(request);
+    const markActiveFailed = runtime.markTerminalFailed.bind(runtime);
+    runtime.markTerminalFailed = runId => {
+      if (runtime.activeRequest) markActiveFailed(runId);
+    };
+    const options = coordinatorOptions(env, runtime);
+    let pending;
+    try {
+      await runNightlyCoordinator(options);
+    } catch (error) {
+      if (!(error instanceof NightlyDispatchPendingError)) throw error;
+      pending = error.request;
+    }
+    expect(pending?.workspacePath).toBe(env.workspaces.beta);
+    const refusal = {
+      runtimeLabel: pending!.runtimeLabel, accepted: false, dispatchRef: "", resolvedModel: "",
+      error: "PreToolUse blocked the spawn",
+    };
+    const receipt = transport.acknowledge(refusal);
+
+    const report = await runNightlyCoordinator(options);
+    expect(report).toMatchObject({
+      resumed: true, status: "completed", completed: ["alpha", "gamma"], failed: ["beta"],
+      failureDetails: [{ workspaceId: "beta", reason: "dispatch_error", attempt: 1 }],
+    });
+    expect(nightlyRunResult(report)).toMatchObject({ exitCode: 1, result: { status: "incomplete" } });
+    expect(runtime.events.filter(event => event.type === "spawn").map(event => event.workspaceId)).toEqual(["alpha", "gamma"]);
+    expect(runtime.events.filter(event => event.type === "handoff").map(event => event.workspaceId)).toEqual(["alpha", "gamma"]);
+    expect(transport.acknowledge(refusal)).toEqual(receipt);
+  });
+
   test("processes two workspaces through terminal apply in deterministic order with max concurrency one", async () => {
     const env = environment();
     const runtime = successRuntime();

@@ -36,13 +36,13 @@ describe("OpenClaw durable nightly deployment bridge", () => {
     await expect(runtime.spawn(request())).resolves.toMatchObject({ accepted: true, dispatchRef: "session:one", resolvedModel: "deployment/terra" });
   });
 
-  test("fails closed on model drift or a rejected dispatch", async () => {
+  test("fails closed on model drift or rejection with an identified dispatch", async () => {
     const root = mkdtempSync(join(tmpdir(), "engram-deployment-runtime-")); roots.push(root);
     const transport = new FileDispatchTransport(root);
     const runtime = new DurableTrustedNightlyRuntime(transport);
     await expect(runtime.spawn(request())).rejects.toBeInstanceOf(NightlyDispatchPendingError);
     expect(() => transport.acknowledge({ runtimeLabel: request().runtimeLabel, accepted: true, dispatchRef: "session:one", resolvedModel: "wrong/model" })).toThrow("differs");
     transport.acknowledge({ runtimeLabel: request().runtimeLabel, accepted: false, dispatchRef: "dispatch:error", resolvedModel: request().model, error: "spawn failed" });
-    await expect(runtime.spawn(request())).rejects.toThrow("trusted dispatch was rejected");
+    await expect(runtime.spawn(request())).rejects.toThrow("reconcile it before continuing");
   });
 });

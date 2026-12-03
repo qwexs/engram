@@ -12,9 +12,15 @@ export interface TrustedSpawnRecordV1 {
   resolvedModel: string;
 }
 
+export interface TrustedDispatchRejectionV1 {
+  runtimeLabel: string;
+  acknowledgedAt: string;
+  error: string;
+}
+
 export interface TrustedSpawnTransport {
   /** Exact-label lookup used to reconcile an interrupted dispatch. */
-  findByRuntimeLabel(runtimeLabel: string): Promise<TrustedSpawnRecordV1 | null>;
+  findByRuntimeLabel(runtimeLabel: string): Promise<TrustedSpawnRecordV1 | TrustedDispatchRejectionV1 | null>;
   /** Deployment implementation maps this one-for-one to sessions_spawn. */
   spawn(input: {
     task: string;
@@ -39,6 +45,19 @@ export class TrustedNightlyRuntime implements NightlyRuntimeAdapter {
 
   async spawn(request: NightlySpawnRequestV1): Promise<DispatchAcknowledgementV1> {
     const existing = await this.transport.findByRuntimeLabel(request.runtimeLabel);
+    if (existing && "error" in existing) {
+      if (existing.runtimeLabel !== request.runtimeLabel) throw new Error("trusted rejection returned a different runtime label");
+      return {
+        schema: "oll.dispatch-ack.v1",
+        runId: request.runId,
+        accepted: false,
+        acknowledgedAt: existing.acknowledgedAt,
+        runtimeLabel: existing.runtimeLabel,
+        resolvedModel: "",
+        dispatchRef: "",
+        error: existing.error,
+      };
+    }
     const record = existing || await this.transport.spawn({
       task: request.prompt,
       label: request.label,

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RegistrySnapshotV1, WorkspaceRegistryAdapter } from "./contracts";
 import { atomicWriteJson } from "./legacy-migration";
-import { TrustedNightlyRuntime, type TrustedSpawnRecordV1, type TrustedSpawnTransport } from "./trusted-runtime";
+import { TrustedNightlyRuntime, type TrustedDispatchRejectionV1, type TrustedSpawnRecordV1, type TrustedSpawnTransport } from "./trusted-runtime";
 
 type JsonObject = Record<string, any>;
 
@@ -55,14 +55,23 @@ export class FileDispatchTransport implements TrustedSpawnTransport {
     };
   }
 
-  async findByRuntimeLabel(runtimeLabel: string): Promise<TrustedSpawnRecordV1 | null> {
+  async findByRuntimeLabel(runtimeLabel: string): Promise<TrustedSpawnRecordV1 | TrustedDispatchRejectionV1 | null> {
     const path = this.paths(runtimeLabel).acknowledgement;
     if (!existsSync(path)) return null;
     const value = readObject(path);
     if (value.schema !== "oll.dispatch-acknowledgement.v1" || value.runtimeLabel !== runtimeLabel) {
       throw new Error("durable dispatch acknowledgement is invalid");
     }
-    if (value.accepted !== true) throw new Error(`trusted dispatch was rejected: ${value.error || "unknown error"}`);
+    if (value.accepted === false) {
+      if (value.dispatchRef !== "" || value.resolvedModel !== "") {
+        throw new Error("rejected dispatch has a session or model identity; reconcile it before continuing");
+      }
+      if (!Number.isFinite(Date.parse(value.acknowledgedAt))) throw new Error("durable dispatch rejection has an invalid timestamp");
+      return { runtimeLabel, acknowledgedAt: value.acknowledgedAt, error: String(value.error || "dispatch was refused before start") };
+    }
+    if (value.accepted !== true || typeof value.dispatchRef !== "string" || !value.dispatchRef || typeof value.resolvedModel !== "string" || !value.resolvedModel) {
+      throw new Error("durable dispatch acknowledgement is invalid");
+    }
     return { dispatchRef: String(value.dispatchRef), runtimeLabel, resolvedModel: String(value.resolvedModel) };
   }
 

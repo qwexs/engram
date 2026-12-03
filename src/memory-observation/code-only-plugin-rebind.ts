@@ -27,7 +27,8 @@ export type CodeOnlyReleaseAttestation={
  schema:typeof RELEASE_SCHEMA;
  fromPluginDigest:Digest;toPluginDigest:Digest;
  approvedBy:string;approvedAt:string;reason:string;
- allowedChangedSurfaces:['runtime-adapter','ledger-purge-guard']|['runtime-adapter','execution-profile-code-compatibility'];
+ allowedChangedSurfaces:['runtime-adapter','ledger-purge-guard']|['runtime-adapter','execution-profile-code-compatibility']
+  |['opt-in-telegram-peer-bindings','execution-profile-code-compatibility'];
  unchanged:{evaluator:true;model:true;sourcePolicy:true;authority:true;consumerSemantics:true};
  exactWorkspaceIds:string[];
  /** Only the already-invalid named marker may stay invalid. Never re-authorize it. */
@@ -44,7 +45,8 @@ const instant=(s:string)=>Number.isFinite(Date.parse(s))&&new Date(s).toISOStrin
 function validateAttestation(a:CodeOnlyReleaseAttestation,now:Date){
  if(!a||a.schema!==RELEASE_SCHEMA||!HASH.test(a.fromPluginDigest)||!HASH.test(a.toPluginDigest)||a.fromPluginDigest===a.toPluginDigest
   ||!Number.isFinite(now.getTime())||!a.approvedBy?.trim()||!a.reason?.trim()||!instant(a.approvedAt)||Date.parse(a.approvedAt)>now.getTime()
-  ||(!eq(a.allowedChangedSurfaces,['runtime-adapter','ledger-purge-guard'])&&!eq(a.allowedChangedSurfaces,['runtime-adapter','execution-profile-code-compatibility']))
+  ||(!eq(a.allowedChangedSurfaces,['runtime-adapter','ledger-purge-guard'])&&!eq(a.allowedChangedSurfaces,['runtime-adapter','execution-profile-code-compatibility'])
+  &&!eq(a.allowedChangedSurfaces,['opt-in-telegram-peer-bindings','execution-profile-code-compatibility']))
   ||!eq(a.unchanged,{evaluator:true,model:true,sourcePolicy:true,authority:true,consumerSemantics:true})
   ||!Array.isArray(a.exactWorkspaceIds)||!a.exactWorkspaceIds.length||a.exactWorkspaceIds.some(w=>!/^[-a-z0-9]+$/.test(w))
   ||new Set(a.exactWorkspaceIds).size!==a.exactWorkspaceIds.length)failure('CODE_REBIND_ATTESTATION_INVALID');
@@ -92,6 +94,7 @@ export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAtt
   if(realpathSync(state)!==state)failure('CODE_REBIND_WORKSPACE_MISMATCH');
   const before=resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:a.fromPluginDigest});
   if(before.mode!=='canary'||before.evaluation?.mode!=='batch-cron'||before.captureOwnership?.owner!=='observer')failure('CODE_REBIND_WORKSPACE_NOT_ACTIVE');
+  if(a.allowedChangedSurfaces[0]==='opt-in-telegram-peer-bindings'&&before.schema==='engram.memory-observation-rollout.v7')failure('CODE_REBIND_PEER_BINDINGS_ALREADY_ACTIVE');
   const after={...before,pluginDigest:a.toPluginDigest};
   artifacts.push(artifact(w.workspaceId,'projection',projectionPath,serialize(after)));
   const qualityPath=join(state,'quality-rollout.json');
@@ -124,7 +127,7 @@ export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAtt
   }else artifacts.push(artifact(w.workspaceId,'transition',transitionPath,null));
   const profilePath=profileStatePath(w.workspace);
   if(existsSync(profilePath)){
-   if(!a.allowedChangedSurfaces.includes('execution-profile-code-compatibility' as any))failure('CODE_REBIND_PROFILE_COMPATIBILITY_ACK_REQUIRED');
+   if(a.allowedChangedSurfaces[1]!=='execution-profile-code-compatibility')failure('CODE_REBIND_PROFILE_COMPATIBILITY_ACK_REQUIRED');
    const registry=readExecutionProfiles(w.workspace,before)!;
    artifacts.push(artifact(w.workspaceId,'profiles',profilePath,serialize(reboundProfiles(artifacts.filter(a=>a.workspaceId===w.workspaceId),registry,a))));
   }
@@ -148,6 +151,7 @@ function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
   if(records.length!==(profiles?4:3)||new Set(records.map(a=>a.kind)).size!==records.length
    ||(existsSync(profileStatePath(w.workspace))&&!profiles))failure('CODE_REBIND_PLAN_INVALID');
   const p=records.find(a=>a.kind==='projection')!,before=JSON.parse(p.before!),after=JSON.parse(p.after!);
+  if(plan.attestation.allowedChangedSurfaces[0]==='opt-in-telegram-peer-bindings'&&before.schema==='engram.memory-observation-rollout.v7')failure('CODE_REBIND_PEER_BINDINGS_ALREADY_ACTIVE');
   if(hash(before)!==w.projectionBeforeDigest||hash(after)!==w.projectionAfterDigest||before.workspaceId!==w.workspaceId
    ||before.pluginDigest!==plan.attestation.fromPluginDigest||after.pluginDigest!==plan.attestation.toPluginDigest
    ||!eq(after,{...before,pluginDigest:plan.attestation.toPluginDigest}))failure('CODE_REBIND_PROJECTION_FIELDS_CHANGED');
@@ -166,7 +170,7 @@ function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
    if(digest!==hash(oldBody)||old.targetProjectionDigest!==hash(before)||!eq(next,{...expected,digest:hash(expected)}))failure('CODE_REBIND_LINEAGE_CHANGED');
   }else failure('CODE_REBIND_LINEAGE_CHANGED');
   if(profiles){
-   if(!plan.attestation.allowedChangedSurfaces.includes('execution-profile-code-compatibility' as any)
+   if(plan.attestation.allowedChangedSurfaces[1]!=='execution-profile-code-compatibility'
     ||profiles.before===null||profiles.after===null||!eq(JSON.parse(profiles.after),reboundProfiles(records,JSON.parse(profiles.before),plan.attestation)))
     failure('CODE_REBIND_PROFILE_COMPATIBILITY_CHANGED');
   }

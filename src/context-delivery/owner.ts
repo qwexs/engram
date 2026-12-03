@@ -96,6 +96,7 @@ export class ContextDeliveryOwner {
       workspaceDir: workspace,
       expectedWorkspaceDir: expectedWorkspace,
       channel: stringField(ctx.channel) ?? undefined,
+      accountId: stringField(ctx.accountId) ?? undefined,
       chatId: stringField(ctx.chatId) ?? undefined,
       senderId: stringField(ctx.senderId) ?? undefined,
     };

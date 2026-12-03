@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
+import { supportsExactBindingSet } from "../src/memory-observation/projection.ts";
 import { configuredGroupDirectBindings } from "../src/memory-observation/group-bindings.ts";
 import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-observation/group-bindings.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -154,6 +156,13 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
       topicAuthorized = true;
     } catch { /* Changed host routes revoke group activation. */ }
   }
+  if (marker?.schema === PEER_PROJECTION_SCHEMA) {
+    try {
+      assertPeerDomains(workspace, workspaceId, marker.bindings);
+      assertPeerHostRoutes(configuredPersonalRoutes(), workspace, workspaceId, marker.bindings);
+      topicAuthorized = true;
+    } catch { /* Missing or changed peer routes revoke activation. */ }
+  }
   let personalAuthorized = false;
   if (marker && agentId !== "main" && marker.evaluation?.mode === "batch-cron") {
     try {
@@ -302,6 +311,7 @@ Common:
   --workspace <absolute path>
   --session-key <full agent session key or agent:<id>:* for a v3 family canary>
   --group-domains <slug,...>     v5 exact groups without topics (same fleet worker)
+  --peer-session-keys <key,...>  exact account-scoped Telegram DMs (batch only; requires --qmd-manifest)
   --topic-domains <slug,...>     v4 exact group topics (instead of session-key/scope-id)
   --qmd-collection <collection>   Optional exact canary QMD binding collection
   --qmd-manifest <path>           Registry/manifest file; alone enables the family exact-session resolver
@@ -390,7 +400,7 @@ if (command === "status") {
       && plugin.digest === bundle.digest && marker?.enabled === true && marker?.pluginDigest === bundle.digest
       && (marker?.limits?.maxInferenceCalls !== 1
         || hostBoundary.active)
-      && (marker?.mode !== "canary" || ((marker?.bindings?.length === 1 || isGroupProjectionSchema(marker?.schema))
+      && (marker?.mode !== "canary" || ((marker?.bindings?.length === 1 || supportsExactBindingSet(marker?.schema))
         && dailyNoteReadBack(marker)
         && (marker?.captureOwnership === undefined || ownershipReadBack(marker))))),
     state: stateCounts(workspace),
@@ -426,15 +436,26 @@ const topicBindings = groupNames ? configuredGroupDirectBindings(configuredTopic
   : topicNames ? configuredTopicBindings(configuredTopicRoutes(), workspace, workspaceId, topicNames) : null;
 if (topicBindings && workspaceId === "main") throw new Error("main topics require additive ensureTopicDomainRuntime; family replacement is forbidden");
 if (topicBindings && (!batchCommand || options["session-key"] || options["scope-id"])) throw new Error("topic domains require batch mode without session-key/scope-id overrides");
-const sessionKey = topicBindings ? topicBindings.map(b => b.runtimeSessionKey).join(",") : required(options, "session-key");
+const peerKeys = typeof options["peer-session-keys"] === "string" ? String(options["peer-session-keys"]).split(",").map(key => key.trim()).sort() : null;
+if (peerKeys && (!batchCommand || topicBindings || options["session-key"] || options["scope-id"]
+  || peerKeys.length > 20 || new Set(peerKeys).size !== peerKeys.length)) {
+  throw new Error("--peer-session-keys requires distinct exact DM keys and batch mode without other scope options");
+}
+const peerBindings = peerKeys?.map(key => configuredPeerBinding(workspace, workspaceId, key)) ?? null;
+if (peerBindings) {
+  assertPeerDomains(workspace, workspaceId, peerBindings);
+  assertPeerHostRoutes(configuredPersonalRoutes(), workspace, workspaceId, peerBindings);
+}
+const exactBindings = peerBindings ?? topicBindings;
+const sessionKey = exactBindings ? exactBindings.map(b => b.runtimeSessionKey).join(",") : required(options, "session-key");
 if (!sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
-const personalBinding = !topicBindings && !sessionKey.startsWith("agent:main:")
+const personalBinding = !exactBindings && !sessionKey.startsWith("agent:main:")
   ? personalBatchBinding(configuredPersonalRoutes(), workspace, workspaceId, sessionKey) : null;
 if (personalBinding && !batchCommand) throw new Error("non-main personal activation requires the batch evaluator");
 if (sessionKey.includes("*") && sessionKey !== "agent:main:*") {
   throw new Error("the only supported family selector is agent:main:*");
 }
-const scopeId = topicBindings ? `workspace:${workspaceId}:topics` : required(options, "scope-id");
+const scopeId = peerBindings ? `workspace:${workspaceId}:peers` : topicBindings ? `workspace:${workspaceId}:topics` : required(options, "scope-id");
 if (personalBinding && scopeId !== personalBinding.scopeId) throw new Error("personal scope must match the configured direct peer");
 const approvedBy = required(options, "approved-by");
 const approvedAt = required(options, "approved-at");
@@ -450,7 +471,7 @@ const projection: MemoryObservationProjectionV1 = {
   workspaceId,
   enabled: true,
   mode: "shadow",
-  bindings: topicBindings ?? (personalBinding ? [personalBinding] : [{
+  bindings: exactBindings ?? (personalBinding ? [personalBinding] : [{
     runtimeSessionKey: sessionKey,
     scopeClass: "self",
     scopeId,
@@ -478,7 +499,8 @@ const projection: MemoryObservationProjectionV1 = {
 
 if (batchCommand) {
   const schedulerId = required(options, "scheduler-id");
-  const sourcePolicyDigest = latestSourcePolicyDigest(workspace, sessionKey);
+  const sourcePolicyDigest = latestSourcePolicyDigest(workspace, peerKeys?.[0] ?? sessionKey);
+  for (const key of peerKeys?.slice(1) ?? []) latestSourcePolicyDigest(workspace, key);
   if (existsSync(projectionPath)) {
     const current = json(projectionPath);
     if (current?.bindings?.length === 1
@@ -500,7 +522,7 @@ if (batchCommand) {
   if (batch.maxAgeSeconds < batch.inactivityGapSeconds) {
     throw new Error("--batch-max-age-seconds cannot be below --batch-inactivity-gap-seconds");
   }
-  projection.schema = groupNames ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 : topicBindings ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 : sessionKey === "agent:main:*"
+  projection.schema = peerBindings ? PEER_PROJECTION_SCHEMA : groupNames ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 : topicBindings ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 : sessionKey === "agent:main:*"
     ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3
     : MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2;
   projection.evaluation = {
@@ -547,12 +569,12 @@ if (canaryCommand) {
 
 const qmdCollection = typeof options["qmd-collection"] === "string" ? String(options["qmd-collection"]).trim() : "";
 const qmdManifestPath = typeof options["qmd-manifest"] === "string" ? String(options["qmd-manifest"]).trim() : "";
-if (canaryCommand && (topicBindings || sessionKey.endsWith(":*")) && !qmdManifestPath) {
+if (canaryCommand && (exactBindings || sessionKey.endsWith(":*")) && !qmdManifestPath) {
   throw new Error("family canary requires --qmd-manifest for exact-session QMD coverage");
 }
 if (canaryCommand && (qmdCollection || qmdManifestPath)) {
   const context = resolveQmdContext({ value: workspace, source: "explicit" });
-  if (topicBindings || sessionKey.endsWith(":*")) {
+  if (exactBindings || sessionKey.endsWith(":*")) {
     if (qmdCollection || !qmdManifestPath) throw new Error("family canary QMD handoff requires only --qmd-manifest");
     projection.consumers!.dailyNote.qmdBinding = defineCanaryQmdRuntimeResolver({
       workspace,
@@ -560,7 +582,7 @@ if (canaryCommand && (qmdCollection || qmdManifestPath)) {
       manifestPath: qmdManifestPath,
       context,
     });
-    if (topicBindings) for (const binding of topicBindings) {
+    if (exactBindings) for (const binding of exactBindings) {
       resolveCanaryQmdRuntimeBinding({ workspace, runtimeSessionKey: binding.runtimeSessionKey,
         timezone: projection.consumers!.dailyNote.timezone, destinationAt: effectiveAfter,
         resolver: projection.consumers!.dailyNote.qmdBinding as any, context });

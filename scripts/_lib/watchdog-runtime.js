@@ -1,3 +1,4 @@
+import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../../src/memory-observation/peer-bindings.ts";
 /** Read-only host observations. Missing visibility is never evidence of absence. */
 import { readFileSync } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
@@ -154,6 +155,10 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
   if (!runtime?.config) add("WD-MW-ROUTE-UNVERIFIED", "warn", "Host agent and route configuration could not be verified");
   else {
     if (!configuredMemoryAgentIds(runtime.config).includes(id)) add("WD-MW-AGENT", "error", "Worker workspace is absent from configured producer agents", { workspaceId: id });
+    if (projection.schema === PEER_PROJECTION_SCHEMA) {
+      try { assertPeerHostRoutes(runtime.config, workspace, id, projection.bindings); }
+      catch { add("WD-MW-ROUTE", "error", "Active peer projection no longer matches canonical host routes/workspace"); }
+    }
     if (group) { try { assertGroupHostRoutes(runtime.config, workspace, id, projection.bindings); }
       catch { add("WD-MW-ROUTE", "error", "Active group projection no longer matches canonical host routes/workspace"); } }
   }

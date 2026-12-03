@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
 import {readQualityRollout,qualityScopeEnabled,qualityProducerForScope,contextualEvaluationDigest,readableContextualDigests,contextualPromptForScope,contextualThinkingForScope,qualityTransitionInventory} from "../src/memory-observation/quality-rollout.ts";
 import { RUNTIME_POLICY } from "../src/memory-observation/runtime-authority.ts";
 import { evaluationQuality, evaluationProjectionForScope, readableEvaluationPolicies } from "../src/memory-observation/model-transition.ts";
@@ -110,7 +111,7 @@ const expectedPluginDigest = await sourcePluginDigest(repository);
 const projection = resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest });
 // Cheap version/anchor checks are retained even when no sources are pending.
 readExecutionProfiles(workspace, projection);
-if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, "engram.memory-observation-rollout.v5", "engram.memory-observation-rollout.v6"].includes(projection.schema as any)
+if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, "engram.memory-observation-rollout.v5", "engram.memory-observation-rollout.v6", PEER_PROJECTION_SCHEMA].includes(projection.schema as any)
   || projection.mode !== "canary"
   || memoryObservationEvaluationMode(projection) !== "batch-cron"
   || projection.limits.maxInferenceCalls !== 1
@@ -140,14 +141,16 @@ if (memoryBatchIsIdle(workspace, topicWorkspace)) {
   });
   process.exit(execution.exitCode);
 }
-if (topicWorkspace) {
+if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA) {
   const get = (path: string) => {
     const result = spawnSync("openclaw", ["config", "get", path], { encoding: "utf8" });
     if (result.status !== 0) throw new Error("topic host route read-back failed");
     return JSON.parse(result.stdout);
   };
-  assertGroupHostRoutes({ agents: { entries: get("agents.entries") },
-    bindings: get("bindings"), channels: { telegram: { groups: get("channels.telegram.groups") } } }, workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+  const host = { agents: { entries: get("agents.entries") }, bindings: get("bindings") };
+  if (topicWorkspace) assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
+    workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+  else assertPeerHostRoutes(host, workspace, workspaceId, projection.bindings);
 }
 const contracts = join(repository, "contracts", "memory-observation", "v1");
 const producerRegistry = readJson(join(contracts, "producer-registry.json"));

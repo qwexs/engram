@@ -71,3 +71,9 @@ export function splitCanonicalSessionKey(raw: string | undefined | null): SplitS
   const sessionKey = normalizeSessionSegment(match[2]);
   return sessionKey ? { agentId, sessionKey } : null;
 }
+
+/** Account-scoped Telegram DM as emitted by per-account-channel-peer routing. */
+export function parseAccountDirectKey(key: string) {
+  const match = /^agent:([A-Za-z0-9._-]+):telegram:([A-Za-z0-9_][A-Za-z0-9_-]*):direct:([1-9][0-9]*)$/.exec(key);
+  return match ? { agentId: match[1]!, accountId: match[2]!, chatId: match[3]! } : null;
+}

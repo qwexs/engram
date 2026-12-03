@@ -35,6 +35,7 @@ export type RuntimeObservationBinding = {
   scopeClass: "self" | "managers" | "company" | "project";
   scopeId: string;
   requireOwner: boolean;
+  expectedActorId?: string;
   topicDomain?: TopicDomainBinding;
   groupDomain?: import("./group-bindings.ts").GroupDirectDomainBinding;
   allowedChannels: readonly ("telegram" | "openclaw")[];
@@ -278,6 +279,9 @@ export class OpenClawObservationRuntimeAdapter {
       ?? sharedOptionalToken("replyToId", event.replyToId, context.replyToId);
     const messageId = sharedToken("messageId", event.messageId, context.messageId);
     const actorId = sharedToken("senderId", event.senderId, context.senderId);
+    if (binding.expectedActorId && actorId !== binding.expectedActorId) {
+      throw new RuntimeAdapterError("IDENTITY_CONFLICT", "sender does not match the configured direct peer");
+    }
     const inboundRunId = sharedOptionalToken("runId", event.runId, context.runId);
     const bindingFingerprint = this.bindingFingerprint(binding);
     const scope: TrustedCompletedTurn["scope"] = {
@@ -433,7 +437,8 @@ export class OpenClawObservationRuntimeAdapter {
     }
     const pending = this.pending.get(candidateId) ?? (durablePending[0] ? this.pendingFromCheckpoint(durablePending[0]) : null);
     if (!pending) throw new RuntimeAdapterError("TURN_NOT_FOUND", "persisted user turn has no trusted inbound capture");
-    if (pending.channel !== transportChannel || pending.messageId !== messageId) {
+    if (pending.channel !== transportChannel || pending.messageId !== messageId
+      || (binding.expectedActorId && pending.actorId !== binding.expectedActorId)) {
       this.publishBoundGap(pending, "received", "identity_conflict", now);
       throw new RuntimeAdapterError("IDENTITY_CONFLICT", "persisted turn does not match trusted inbound identity");
     }

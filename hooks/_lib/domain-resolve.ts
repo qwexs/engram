@@ -33,7 +33,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseAgentIdFromSessionKey, resolveWorkspaceByAgentId } from "../engram-topic-domain-load/workspace-resolver.js";
-import { normalizeSessionSegment } from "../../src/session-key.js";
+import { normalizeSessionSegment, parseAccountDirectKey } from "../../src/session-key.js";
 
 /** All supported session kinds for domain-load hooks. */
 export type SessionKind = "topic-thread" | "peer-direct" | "group-direct";
@@ -70,6 +70,8 @@ function parseSessionKeyForChatTopic(sessionKey: string): { chatId: string; topi
   // The runtime may expose either the full colon-delimited OpenClaw key or an
   // already-canonical filesystem segment. Normalize both through the shared
   // session-key contract before resolving the domain binding.
+  const direct = parseAccountDirectKey(sessionKey);
+  if (direct) return { chatId: direct.chatId, topicId: null };
   const seg = normalizeSessionSegment(sessionKey);
   if (!seg) return null;
   // topic-thread: telegram-group--<chatId>-topic-<topicId>
@@ -360,6 +362,7 @@ function resolveDomainFromRegistry(input: RegistryLookupInput): ResolvedDomain |
         ? "peer"
         : "group";
 
+  const accountDirect = parseAccountDirectKey(sessionKey);
   let domainName: string | null = null;
   let domainEntry: any = null;
 
@@ -379,9 +382,15 @@ function resolveDomainFromRegistry(input: RegistryLookupInput): ResolvedDomain |
       }
     } else {
       if (String(binding.chatId).replace(/^-/, "") === absChatId) {
+        if (accountDirect) {
+          if ((binding.accountId ?? "default") !== accountDirect.accountId
+            || entry.enabled === false || entry.pending === true || entry.archived === true
+            || !["peer-direct", "meta-domain"].includes(entry.type) || entry.topic || entry.group) continue;
+          if (domainName) return null;
+        }
         domainName = name;
         domainEntry = entry;
-        break;
+        if (!accountDirect) break;
       }
     }
   }

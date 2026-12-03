@@ -1,3 +1,4 @@
+import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -40,7 +41,8 @@ export type MemoryObservationProjectionV1 = {
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5
-    | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6;
+    | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6
+    | typeof PEER_PROJECTION_SCHEMA;
   workspaceId: string;
   enabled: boolean;
   mode: "shadow" | "canary";
@@ -134,7 +136,8 @@ function validBinding(
   const agentFamily = (schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3 || schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6)
     && /^agent:[A-Za-z0-9._-]+:\*$/.test(binding.runtimeSessionKey);
   return (exactSession || agentFamily)
-    && (schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validTopicBinding(binding, "main") && binding.groupDomain === undefined)
+    && (schema === PEER_PROJECTION_SCHEMA ? validPeerBinding(binding)
+      : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validTopicBinding(binding, "main") && binding.groupDomain === undefined)
       : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 ? validV5GroupBinding(binding)
       : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 ? validTopicBinding(binding) && binding.groupDomain === undefined
       : binding.topicDomain === undefined && binding.groupDomain === undefined)
@@ -226,7 +229,7 @@ export function resolveMemoryObservationProjection(options: {
   const projection = value as MemoryObservationProjectionV1;
   const limits = projection.limits;
   const inference = projection.inference;
-  if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6].includes(projection.schema as any)
+  if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6, PEER_PROJECTION_SCHEMA].includes(projection.schema as any)
     || projection.workspaceId !== options.workspaceId
     || projection.enabled !== true
     || !["shadow", "canary"].includes(projection.mode)
@@ -260,7 +263,7 @@ export function resolveMemoryObservationProjection(options: {
         || "collection" in projection.consumers.dailyNote.qmdBinding))
     || (projection.mode === "canary"
       && (!projection.consumers
-        || (!isGroupProjectionSchema(projection.schema) && projection.bindings.length !== 1)
+        || (!supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1)
         || Object.keys(projection.consumers).length !== 1
         || !validDailyNoteCanary(projection.consumers.dailyNote)
         || (projection.captureOwnership !== undefined
@@ -271,6 +274,14 @@ export function resolveMemoryObservationProjection(options: {
   }
   if (options.expectedPluginDigest && projection.pluginDigest !== options.expectedPluginDigest) {
     throw new MemoryObservationProjectionError("memory observation plugin digest mismatch");
+  }
+  if (projection.schema === PEER_PROJECTION_SCHEMA) {
+    if (projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron"
+      || !projection.captureOwnership || !projection.consumers?.dailyNote.qmdBinding
+      || !("resolver" in projection.consumers.dailyNote.qmdBinding)) {
+      throw new MemoryObservationProjectionError("peer projection requires batch ownership and exact-session QMD resolver");
+    }
+    assertPeerDomains(options.workspace, options.workspaceId, projection.bindings);
   }
   if (isGroupProjectionSchema(projection.schema)) {
     if (projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron"
@@ -293,6 +304,10 @@ export function memoryObservationEvaluationMode(
   projection: MemoryObservationProjectionV1,
 ): "immediate" | "batch-cron" {
   return projection.evaluation?.mode ?? "immediate";
+}
+
+export function supportsExactBindingSet(schema: unknown): boolean {
+  return schema === PEER_PROJECTION_SCHEMA || isGroupProjectionSchema(schema);
 }
 
 export function memoryObservationBinding(
@@ -323,6 +338,6 @@ export function memoryObservationCaptureOwner(
 ): "observer" | "foreground" {
   const ownership = projection.captureOwnership;
   if (!projection.enabled || projection.mode !== "canary" || !ownership) return "foreground";
-  if ((!isGroupProjectionSchema(projection.schema) && projection.bindings.length !== 1) || !memoryObservationBinding(projection, runtimeSessionKey)) return "foreground";
+  if ((!supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1) || !memoryObservationBinding(projection, runtimeSessionKey)) return "foreground";
   return Date.parse(ownership.effectiveAfter) <= now.getTime() ? "observer" : "foreground";
 }

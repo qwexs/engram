@@ -184,6 +184,28 @@ function marked(root: string, reason: string, collections = ["main-direct-memory
 }
 
 describe("daily-note canary applicator", () => {
+  test("writes each account-scoped peer to its own partition without duplicate entries", async () => {
+    const root = workspace();
+    const peers = [
+      { account: "default", chat: "42" },
+      { account: "other", chat: "42" },
+      { account: "default", chat: "43" },
+    ];
+    for (const { account, chat } of peers) {
+      const partition = `telegram-${account}-direct-${chat}`;
+      const peerScope = { workspaceId: "team", runtimeSessionKey: `agent:team:telegram:${account}:direct:${chat}`,
+        scopeClass: "project" as const, scopeId: `domain:team:${account}-${chat}` };
+      const value = observation({ traceId: sha256(partition), scope: peerScope });
+      persist(root, value);
+      const applicator = new DailyNoteCanaryApplicator({ workspace: root,
+        resolveActivePolicy: () => policy({ workspaceId: "team", exactScope: peerScope }) });
+      expect((await applicator.processOne(new Date("2026-08-26T21:32:00.000Z"))).status).toBe("applied");
+      expect((await applicator.processOne(new Date("2026-08-26T21:33:00.000Z"))).status).toBe("idle");
+      const note = readFileSync(join(root, "memory/agent-team", partition, "2026-08-27.md"), "utf8");
+      expect(count(note, "<!-- engram-entry:sha256:")).toBe(1);
+    }
+  });
+
   test("old admission gaps remain visible while a new note is applied exactly once", async () => {
     const root = workspace();
     const gapPath = join(root, "memory-state/memory-observation/v1/pre-admission/checkpoints/historical.json");

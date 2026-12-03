@@ -9,7 +9,7 @@ type DomainRegistryEntry = {
   pending?: unknown;
   kgEntity?: unknown;
   topic?: { chatId?: unknown; topicId?: unknown };
-  peer?: { chatId?: unknown };
+  peer?: { chatId?: unknown; accountId?: unknown };
   group?: { chatId?: unknown };
 };
 
@@ -38,6 +38,7 @@ function matches(entry: DomainRegistryEntry, scope: CanonicalDeliveryScope): boo
     return Boolean(scope.actorId && /^[1-9][0-9]*$/.test(scope.actorId)
       && entry.peer
       && String(entry.peer.chatId) === scope.actorId
+      && (!scope.accountId || (entry.peer.accountId ?? "default") === scope.accountId)
       && (entry.type === "peer-direct" || entry.type === "meta-domain")
       && !entry.topic && !entry.group);
   }

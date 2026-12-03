@@ -1,3 +1,5 @@
+import { parseAccountDirectKey } from "../../src/session-key.ts";
+import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../../src/memory-observation/peer-bindings.ts";
 import {readQualityRollout,qualityScopeEnabled} from "../../src/memory-observation/quality-rollout.ts";
 import { groupDomainOf, assertGroupHostRoutes } from "../../src/memory-observation/group-bindings.ts";
 import { RUNTIME_AUTHORITY, EVALUATOR_AUTHORITY, RUNTIME_REGISTRY, RUNTIME_POLICY } from "../../src/memory-observation/runtime-authority.ts";
@@ -301,6 +303,10 @@ function bindingFor(api: any, active: ActiveWorkspace, runtimeSessionKey: string
   } catch { return null; }
   const binding = memoryObservationBinding(projection, runtimeSessionKey);
   if (!binding) return null;
+  if (projection.schema === PEER_PROJECTION_SCHEMA) {
+    try { assertPeerHostRoutes(currentConfig(api), active.workspace, active.workspaceId, [binding]); }
+    catch { return null; }
+  }
   if (groupDomainOf(binding)) {
     try { assertGroupHostRoutes(currentConfig(api), active.workspace, active.workspaceId, [binding]); }
     catch { return null; }
@@ -322,6 +328,7 @@ function bindingFor(api: any, active: ActiveWorkspace, runtimeSessionKey: string
     scopeClass: binding.scopeClass,
     scopeId: binding.scopeId,
     requireOwner: binding.requireOwner,
+    ...(projection.schema === PEER_PROJECTION_SCHEMA ? { expectedActorId: parseAccountDirectKey(runtimeSessionKey)!.chatId } : {}),
     ...(binding.topicDomain ? { topicDomain: binding.topicDomain } : {}),
       ...(binding.groupDomain ? { groupDomain: binding.groupDomain } : {}),
     allowedChannels: binding.allowedChannels,

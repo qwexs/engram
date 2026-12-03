@@ -1,3 +1,4 @@
+import { parseAccountDirectKey } from "../session-key.ts";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 
@@ -30,6 +31,7 @@ export type CanonicalDeliveryScope = {
   agentId: string;
   kind: DeliveryScopeKind;
   actorId?: string;
+  accountId?: string;
   chatId?: string;
   topicId?: string;
 };
@@ -41,6 +43,7 @@ export type DeliveryHookIdentity = {
   workspaceDir: string;
   expectedWorkspaceDir: string;
   channel?: string;
+  accountId?: string;
   chatId?: string;
   senderId?: string;
 };
@@ -144,6 +147,8 @@ export function parseCanonicalSessionKey(sessionKey: string): CanonicalDeliveryS
   if (match) return { sessionKey, agentId: match[1]!, kind: "main" };
   match = DIRECT_KEY.exec(sessionKey);
   if (match) return { sessionKey, agentId: match[1]!, kind: "peer-direct", actorId: match[2]! };
+  const peer = parseAccountDirectKey(sessionKey);
+  if (peer) return { sessionKey, agentId: peer.agentId, kind: "peer-direct", actorId: peer.chatId, accountId: peer.accountId };
   match = TOPIC_KEY.exec(sessionKey);
   if (match) return { sessionKey, agentId: match[1]!, kind: "topic-thread", chatId: match[2]!, topicId: match[3]! };
   match = GROUP_KEY.exec(sessionKey);
@@ -159,6 +164,7 @@ export function resolveDeliveryScope(identity: DeliveryHookIdentity): CanonicalD
   if (!scope || scope.agentId !== identity.agentId) return null;
   if (scope.kind !== "main" && identity.channel !== undefined && identity.channel !== "telegram") return null;
   if (scope.kind === "peer-direct") {
+    if (scope.accountId !== undefined && identity.accountId !== undefined && scope.accountId !== identity.accountId) return null;
     if (identity.senderId !== undefined && identity.senderId !== scope.actorId) return null;
     if (identity.chatId !== undefined && identity.chatId !== scope.actorId) return null;
   }

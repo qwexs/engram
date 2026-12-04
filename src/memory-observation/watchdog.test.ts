@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sha256 } from "./ledger.ts";
 import { auditMemoryObservation } from "./watchdog.ts";
+import { defineCanaryQmdRuntimeResolver } from "./qmd-binding-preflight.ts";
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
 const now = new Date("2026-09-08T12:00:00Z");
@@ -111,4 +113,62 @@ test("group daily receipts reconcile through domain readback and durable dirty p
   expect(hashes(f.root)).toEqual(before);
   writeFileSync(join(f.root, "memory/domains/smm/changelog.md"), "removed");
   expect(f.audit().some(row => row.code === "WD-MW-024")).toBe(true);
+});
+
+test("QMD binding debt is counted by source session before the stale threshold", () => {
+  const f = fixture();
+  const index = "watchdog-fixture", owned = ["main-direct"], runtimeSessionKey = "agent:main:telegram:group:-1001:topic:4";
+  const directRoot = join(f.root, "memory/agent-main/telegram-direct-100000001");
+  mkdirSync(directRoot, { recursive: true });
+  mkdirSync(join(f.root, "memory/agent-main/telegram-group--1001-topic-4"), { recursive: true });
+  f.put("engram.json", { workspace: { id: "main" }, qmd: { index, collections: owned } });
+  f.put("manifest.json", {
+    schema: "engram.qmd.global-registry.v1", index: { name: index },
+    workspaces: [{ id: "main", path: f.root, kind: "technical", parents: [], readableCollections: owned }],
+    collections: [{ name: owned[0], owner: "main", path: directRoot, mask: "*.md" }],
+  });
+  const physicalPath = join(f.root, "index.sqlite");
+  writeFileSync(physicalPath, "");
+  const resolver = defineCanaryQmdRuntimeResolver({
+    workspace: f.root, workspaceId: "main", manifestPath: join(f.root, "manifest.json"),
+    context: {
+      workspace: f.root, selector: { kind: "named", name: index },
+      physicalIndex: { path: physicalPath, key: createHash("sha256").update(physicalPath).digest("hex"), exists: true },
+      policy: { ownedCollections: owned, readableCollections: owned },
+    },
+  });
+  f.put("memory-state/memory-observation/projection.json", { ...f.projection,
+    schema: "engram.memory-observation-rollout.v3",
+    evaluation: { mode: "immediate", policyDigest: sha256("policy") },
+    bindings: [{ ...f.projection.bindings[0], runtimeSessionKey: "agent:main:*" }],
+    consumers: { dailyNote: { ...f.projection.consumers.dailyNote, qmdBinding: resolver } },
+  });
+  const queueSchema = "engram.memory-observation-consumer-queue.v1";
+  for (let i = 0; i < 11; i++) {
+    const observationId = sha256(`observation-${i}`);
+    const value = {
+      schema: "engram.memory-observation.v1", observationId,
+      scope: { workspaceId: "main", scopeClass: "self", scopeId: "telegram:100000001", runtimeSessionKey },
+      producer: { id: "post-turn-observer", version: "v1", digest: "sha256:d4f0bf349ea08594fbd3a72f1e6f05ea5dda32800422c1e2cefbc434552cd406" },
+      observationClass: "episodic.event", targetConsumer: "daily-note",
+      payload: { section: "events", text: "Not report content" },
+      sourceCompletedAt: now.toISOString(), completedAt: now.toISOString(),
+    };
+    f.state(`observations/typed/${i}.json`, { ...value, observationDigest: sha256(value) });
+    f.state(`consumers/daily-note/queue/${i}.json`, {
+      schema: queueSchema, observationId, status: "qmd_pending", reasonCode: "qmd_binding_unavailable", updatedAt: now.toISOString(),
+    });
+  }
+  f.state("consumers/daily-note/queue/terminal.json", { schema: queueSchema, status: "terminal", reasonCode: "qmd_binding_unavailable" });
+  f.state("consumers/daily-note/queue/dirty.json", { schema: queueSchema, status: "qmd_pending", reasonCode: "qmd_dirty_mark_failed" });
+  f.state("consumers/daily-note/queue/unjoined.json", { schema: queueSchema, status: "qmd_pending", reasonCode: "qmd_binding_unavailable" });
+
+  const before = hashes(f.root);
+  const findings = f.audit().filter(row => row.code === "WD-MW-027");
+  expect(findings.map(row => row.details)).toEqual([
+    { runtimeSessionKey, count: 11, reasonCode: "qmd_binding_unavailable", currentPreflight: "missing exact-session collection" },
+    { runtimeSessionKey: null, count: 1, reasonCode: "qmd_binding_unavailable", currentPreflight: "source session unverified" },
+  ]);
+  expect(JSON.stringify(findings)).not.toContain("Not report content");
+  expect(hashes(f.root)).toEqual(before);
 });

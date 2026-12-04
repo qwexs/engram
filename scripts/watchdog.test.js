@@ -76,8 +76,10 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-function runCli(args) {
-  const r = spawnSync("bun", [SCRIPT, ...args], { cwd: workspace, encoding: "utf-8" });
+function runCli(args, hostBin) {
+  const argv = hostBin ? args : [...args, "--no-routing"];
+  const env = hostBin ? { ...process.env, PATH: `${hostBin}:${process.env.PATH}` } : process.env;
+  const r = spawnSync("bun", [SCRIPT, ...argv], { cwd: workspace, encoding: "utf-8", env });
   return { status: r.status ?? -1, stdout: r.stdout || "", stderr: r.stderr || "" };
 }
 
@@ -727,6 +729,58 @@ undeclared (qmd://undeclared/)
     const report = auditWorkspace(workspace, { core: false, qmd: false, hooks: false });
     const pollution = report.findings.filter((f) => f.code === "WD-KG-004" && f.path?.includes("qmd-config"));
     expect(pollution).toHaveLength(0);
+  });
+});
+
+describe("Telegram route audit", () => {
+  const groupId = "-1001";
+  const topic = { enabled: true, agentId: "project" };
+  const misroutedSession = { key: `agent:main:telegram:group:${groupId}:topic:4`, agentId: "main" };
+
+  function routeFindings(topics, sessions) {
+    const report = auditWorkspace(workspace, { core: false, qmd: false, hooks: false, telegramRouting: {
+      workspace, groups: { [groupId]: { enabled: true, topics } },
+      inventory: { allAgents: true, hasMore: false, totalCount: sessions.length, sessions },
+    } });
+    return report.findings.filter(f => f.code.startsWith("WD-ROUTE-"));
+  }
+
+  test("finds an observed unrouted topic but not a dormant one, and does not infer a split group's owner", () => {
+    const siblings = { "1": topic, "5": topic };
+    expect(routeFindings(siblings, [misroutedSession])).toContainEqual(expect.objectContaining({
+      code: "WD-ROUTE-001", level: "error", details: { groupId, topicId: "4", actualAgent: "main", expectedAgent: "project" },
+    }));
+    expect(routeFindings(siblings, []).filter(f => f.level === "error")).toEqual([]);
+    const repaired = routeFindings({ ...siblings, "4": topic }, [misroutedSession]);
+    expect(repaired.filter(f => f.level === "error")).toEqual([]);
+    expect(repaired).toContainEqual(expect.objectContaining({ code: "WD-ROUTE-002", level: "warn" }));
+    expect(routeFindings({ ...siblings, "4": { enabled: false } }, [misroutedSession]).filter(f => f.level === "error")).toEqual([]);
+    expect(routeFindings({ ...siblings, "7": { enabled: true, agentId: "another" } }, [misroutedSession])
+      .some(f => f.code === "WD-ROUTE-001")).toBe(false);
+  });
+
+  test("CLI uses effective host config and catalog metadata, not transcript files", () => {
+    const bin = join(workspace, "bin");
+    mkdirSync(bin);
+    const groups = JSON.stringify({ [groupId]: { enabled: true, topics: { "1": topic } } });
+    // Exercise JSON delivery over a pipe even when the report exceeds one buffer.
+    const sessions = [misroutedSession, ...Array.from({ length: 130 }, (_, i) => ({
+      key: `agent:main:telegram:group:-1002:topic:${i + 1}`, agentId: "main",
+    }))];
+    const inventory = JSON.stringify({ allAgents: true, hasMore: false, totalCount: sessions.length, sessions });
+    writeFileSync(join(bin, "openclaw"), `#!/bin/sh
+case "$*" in
+  'config get agents.defaults.workspace --json') printf '%s\n' '${JSON.stringify(workspace)}' ;;
+  'config get channels.telegram.groups --json') printf '%s\n' '${groups}' ;;
+  'sessions --all-agents --json --limit all') printf '%s\n' '${inventory}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const result = runCli(["--workspace", workspace, "--json", "--no-core", "--no-qmd", "--no-hooks"], bin);
+    expect(result.status).toBe(1);
+    const findingCodes = codes(JSON.parse(result.stdout));
+    expect(findingCodes).toContain("WD-ROUTE-001");
+    expect(findingCodes.filter(code => code === "WD-ROUTE-003")).toHaveLength(130);
   });
 });
 

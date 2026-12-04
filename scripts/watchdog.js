@@ -10,7 +10,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { auditWorkspace, discoverWorkspaces, finalizeReport, mergeReports } from "./_lib/workspace-watchdog.js";
 import { auditQmdGlobalRegistry, readQmdGlobalRegistry } from "../src/qmd/global-registry.ts";
-import { collectWatchdogRuntime } from "./_lib/watchdog-runtime.js";
+import { collectWatchdogRuntime, collectWatchdogTelegramRouting } from "./_lib/watchdog-runtime.js";
 
 const rawArgv = process.argv.slice(2);
 const repeatedWorkspaces = [];
@@ -122,6 +122,7 @@ const options = {
 };
 // One bounded caller-scoped snapshot per CLI invocation, not once per workspace.
 if (options.cronPayload) options.runtime = collectWatchdogRuntime(workspaces[0]);
+if (options.routing) options.telegramRouting = collectWatchdogTelegramRouting(workspaces, options.runtime);
 const reports = workspaces.map((workspace) => auditWorkspace(workspace, options));
 if (args["no-runtime"]) {
   for (let i = 0; i < reports.length; i++) reports[i] = finalizeReport(reports[i].workspace,
@@ -185,6 +186,6 @@ const output = args.json ? JSON.stringify(report, null, 2) + "\n" : renderHuman(
 if (args.output) writeFileSync(args.output, output);
 process.stdout.write(output);
 
-if (report.summary.errors > 0) process.exit(1);
-if (report.summary.warnings > 0) process.exit(args["exit-zero-on-warn"] ? 0 : 2);
-process.exit(0);
+// Allow piped reports to flush before exiting, including error reports.
+if (report.summary.errors > 0) process.exitCode = 1;
+else if (report.summary.warnings > 0 && !args["exit-zero-on-warn"]) process.exitCode = 2;

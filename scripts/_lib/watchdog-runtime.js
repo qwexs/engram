@@ -27,6 +27,18 @@ function cliJson(argv, cwd) {
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
+export function collectWatchdogTelegramRouting(workspaces, runtime) {
+  const cwd = workspaces[0];
+  const defaultWorkspace = cliJson(["config", "get", "agents.defaults.workspace", "--json"], cwd);
+  if (typeof defaultWorkspace !== "string" || !isAbsolute(defaultWorkspace)) return { workspace: cwd };
+  const workspace = resolve(defaultWorkspace);
+  if (!workspaces.includes(workspace)) return null;
+  const groups = runtime?.config?.channels?.telegram?.groups
+    ?? cliJson(["config", "get", "channels.telegram.groups", "--json"], workspace);
+  const inventory = groups && cliJson(["sessions", "--all-agents", "--json", "--limit", "all"], workspace);
+  return { workspace, groups, inventory };
+}
+
 export function collectWatchdogRuntime(workspace, { plugin = true } = {}) {
   // The CLI currently exposes no pagination flags or proof of global visibility.
   const cron = normalizeCronInventory(cliJson(["cron", "list", "--all", "--json"], workspace));

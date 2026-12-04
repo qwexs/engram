@@ -7,6 +7,9 @@ import { sha256 } from "./ledger.ts";
 import { groupDomainOf, isGroupProjectionSchema } from "./group-bindings.ts";
 import { readIndexHandoff, readIndexGeneration } from "../qmd/index-provenance.ts";
 import { persistedDailyEffectProof } from "./applied-observation-proof.ts";
+import { QmdBindingPreflightError, resolveCanaryQmdRuntimeBinding } from "./qmd-binding-preflight.ts";
+import { resolveQmdContext } from "../qmd/context.ts";
+import { splitCanonicalSessionKey } from "../session-key.ts";
 
 export type MemoryObservationFinding = { code: string; level: "error" | "warn" | "info"; message: string; path?: string; details?: unknown };
 /** Read-only reconciliation. Does not construct consumers, invoke inference, recover, or publish dirty state. */
@@ -19,9 +22,11 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
   if (!snapshot.observed) { add("WD-MW-001", "info", "Memory Worker state not observed; capture health is unverified", snapshot.root); return findings; }
   const projectionPath = join(snapshot.root, "projection.json");
   let projection: MemoryObservationProjectionV1 | undefined;
+  let workspaceId: string | undefined;
   let disabled = false;
   try {
     const config = JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8"));
+    workspaceId = config.workspace?.id;
     const raw = JSON.parse(readFileSync(projectionPath, "utf8"));
     if (raw?.enabled === false && /^engram\.memory-observation-rollout\.v[1-5]$/.test(raw.schema) && raw.workspaceId === config.workspace?.id) {
       disabled = true;
@@ -53,9 +58,12 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
   const evaluatorIds = new Set(snapshot.evaluator.map(row => row.value.traceId));
   const dailyIds = new Set(snapshot.daily.map(row => row.value.observationId));
   for (const row of envelopes) if (oldEnough(row) && !evaluatorIds.has(row.value.traceId)) add("WD-MW-011", "warn", "Admitted envelope has no evaluator queue record after publication grace", row.path);
+  const validObservations = new Set<WorkerStateRow>();
   for (const row of observations) {
-    try { validateDailyNoteObservation(row.value as any); }
-    catch { add("WD-MW-012", "error", "Persisted observation fails its schema/digest contract", row.path); }
+    try {
+      validateDailyNoteObservation(row.value as any);
+      validObservations.add(row);
+    } catch { add("WD-MW-012", "error", "Persisted observation fails its schema/digest contract", row.path); }
     if (projection?.mode === "canary" && Date.parse(row.value.sourceCompletedAt) >= Date.parse(projection.consumers!.dailyNote.applyAfter)
       && oldEnough(row) && !dailyIds.has(row.value.observationId)) {
       if (persistedDailyEffectProof(workspace, row.value, now).verified)
@@ -75,10 +83,43 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
   };
   for (const row of snapshot.evaluator.filter(row => row.value.status !== "terminal")) checkScope(row, envelopeMap.get(row.value.traceId)?.value.scope);
   for (const row of snapshot.admission.filter(row => !["terminal_gap", "ledger_admitted"].includes(row.value.stage))) checkScope(row, row.value.scope);
+  const qmdBacklog = new Map<string | null, { count: number; sourceCompletedAt?: string }>();
   for (const row of snapshot.daily) {
+    if (row.value.schema === "engram.memory-observation-consumer-queue.v1"
+      && row.value.status === "qmd_pending" && row.value.reasonCode === "qmd_binding_unavailable") {
+      const source = observationMap.get(row.value.observationId);
+      const observation = source && validObservations.has(source) ? source.value : undefined;
+      const key = observation?.scope?.runtimeSessionKey;
+      const sessionKey = typeof key === "string" && /^[A-Za-z0-9._:-]{1,256}$/.test(key)
+        && workspaceId && observation?.scope?.workspaceId === workspaceId
+        && splitCanonicalSessionKey(key)?.agentId === workspaceId ? key : null;
+      const backlog = qmdBacklog.get(sessionKey) ?? { count: 0, sourceCompletedAt: observation?.sourceCompletedAt };
+      backlog.count++;
+      qmdBacklog.set(sessionKey, backlog);
+    }
     if (row.value.status !== "terminal") checkScope(row, observationMap.get(row.value.observationId)?.value.scope ?? receiptMap.get(row.value.observationId)?.value.scope);
     if (oldEnough(row) && row.value.status === "terminal" && ["canonical_applied", "duplicate_receipt"].includes(row.value.reasonCode) && !receiptMap.has(row.value.observationId))
       add("WD-MW-015", "error", "Successful daily-note terminal has no immutable apply receipt", row.path);
+  }
+  const dailyPolicy = projection?.consumers?.dailyNote;
+  const resolver = dailyPolicy?.qmdBinding;
+  for (const [runtimeSessionKey, { count, sourceCompletedAt }] of qmdBacklog) {
+    let currentPreflight = runtimeSessionKey ? "exact-session resolver unavailable" : "source session unverified";
+    if (runtimeSessionKey && sourceCompletedAt && dailyPolicy && resolver && "resolver" in resolver) {
+      try {
+        resolveCanaryQmdRuntimeBinding({
+          workspace, runtimeSessionKey, timezone: dailyPolicy.timezone, destinationAt: sourceCompletedAt, resolver,
+          context: resolveQmdContext({ value: workspace, source: "explicit" }),
+        });
+        currentPreflight = "binding resolves now; queued outcome not yet reconciled";
+      } catch (error) {
+        currentPreflight = error instanceof QmdBindingPreflightError ? error.message : "binding preflight unavailable";
+      }
+    }
+    const session = runtimeSessionKey ?? "unverified session";
+    add("WD-MW-027", "error", `${count} daily-note observation(s) await retry after a QMD binding failure for ${session}: ${currentPreflight}`,
+      join(snapshot.root, "v1/consumers/daily-note/queue"),
+      { runtimeSessionKey, count, reasonCode: "qmd_binding_unavailable", currentPreflight });
   }
   const missingGenerations: string[] = [];
   for (const row of receipts) {

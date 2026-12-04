@@ -1679,199 +1679,79 @@ function checkHooks(workspace, findings, options = {}) {
   }
 }
 
-/**
- * Load OpenClaw platform config (openclaw.json).
- * Returns { agents, groups } or null if unavailable.
- */
-function loadOpenclawConfig() {
-  const stateDir = process.env.OPENCLAW_STATE_DIR
-    || (process.env.OPENCLAW_CONFIG_PATH ? dirname(process.env.OPENCLAW_CONFIG_PATH) : null)
-    || join(process.env.HOME || process.env.USERPROFILE || "", ".openclaw");
-  const configPath = join(stateDir, "openclaw.json");
-  if (!existsSync(configPath)) return null;
-  try {
-    const raw = JSON.parse(readFileSync(configPath, "utf-8"));
-    const defaultsWorkspace = raw?.agents?.defaults?.workspace ? String(raw.agents.defaults.workspace) : null;
-    const agents = (raw?.agents?.list || []).map((a) => ({
-      id: String(a?.id || ""),
-      workspace: a?.workspace ? String(a.workspace) : null,
-    }));
-    const groups = raw?.channels?.telegram?.groups || {};
-    return { agents, groups, configPath, defaultsWorkspace };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Scan session trajectory files of all agents to find actual group+topic → agent mappings.
- * Session files are named by UUID, but the sessionKey (containing group+topic)
- * is stored in the first line of *.trajectory.jsonl.
- * Returns Map of "groupId:topicId" → Set of agentIds that handled sessions there.
- */
-function scanSessionRouting(agents) {
-  const stateDir = process.env.OPENCLAW_STATE_DIR
-    || (process.env.OPENCLAW_CONFIG_PATH ? dirname(process.env.OPENCLAW_CONFIG_PATH) : null)
-    || join(process.env.HOME || process.env.USERPROFILE || "", ".openclaw");
-  const agentsDir = join(stateDir, "agents");
-  const routing = new Map(); // "groupId:topicId" → Set<agentId>
-  const ROUTE_RE = /^agent:([a-zA-Z0-9_-]+):telegram:group:(-?\d+):topic:(\d+)$/;
-
-  for (const agent of agents) {
-    const agentSessionsDir = join(agentsDir, agent.id, "sessions");
-    if (!isDir(agentSessionsDir)) continue;
-    for (const file of readdirSync(agentSessionsDir)) {
-      if (!file.endsWith(".trajectory.jsonl")) continue;
-      const filePath = join(agentSessionsDir, file);
-      try {
-        // Only read first line — session.started event has sessionKey
-        const fd = readFileSync(filePath, { encoding: "utf-8", flag: "r" });
-        const firstLine = fd.split(/\r?\n/, 1)[0];
-        if (!firstLine) continue;
-        const parsed = JSON.parse(firstLine);
-        const sessionKey = parsed?.sessionKey;
-        if (!sessionKey) continue;
-        const m = sessionKey.match(ROUTE_RE);
-        if (!m) continue;
-        const agentId = m[1];
-        const groupId = m[2];
-        const topicId = m[3];
-        const key = `${groupId}:${topicId}`;
-        if (!routing.has(key)) routing.set(key, new Set());
-        routing.get(key).add(agentId);
-      } catch { /* skip unreadable files */ }
-    }
-  }
-
-  return routing;
-}
-
-/**
- * WD-ROUTE: Check Telegram topic routing — detect topics that landed on the
- * wrong agent (or on main as fallback) because they were missing from the
- * channel config.
- *
- * Runs once from the platform-default workspace (agents.defaults.workspace)
- * to avoid duplicating global findings across per-workspace audits.
- * Read-only: scans session transcripts and compares with channel config.
- */
-function checkTelegramRouting(workspace, findings, options = {}) {
-  if (options.routing === false) return;
-
-  const openclawCfg = loadOpenclawConfig();
-  if (!openclawCfg) {
+// The CLI supplies one metadata-only host snapshot to the platform-default audit.
+function checkTelegramRouting(workspace, findings, options) {
+  const snapshot = options.telegramRouting;
+  if (options.routing === false || snapshot?.workspace !== workspace) return;
+  const { groups, inventory } = snapshot;
+  if (!groups || typeof groups !== "object" || Array.isArray(groups) || !Array.isArray(inventory?.sessions)) {
     findings.push(makeFinding({
-      code: "WD-ROUTE-000",
-      level: "info",
-      message: "openclaw.json not found; Telegram routing check skipped",
-      path: "openclaw.json",
+      code: "WD-ROUTE-000", level: "info",
+      message: "Effective Telegram config or host session inventory unavailable; topic routing is unverified",
     }));
     return;
   }
+  const complete = inventory.allAgents === true && inventory.hasMore === false
+    && inventory.totalCount === inventory.sessions.length
+    && inventory.sessions.every(session => typeof session?.key === "string");
+  if (!complete) findings.push(makeFinding({
+    code: "WD-ROUTE-000", level: "info",
+    message: "Host session inventory is partial; unseen topic routes are unverified",
+  }));
 
-  // Only run from the platform-default workspace to avoid duplicate findings
-  const defaultWorkspace = openclawCfg.defaultsWorkspace;
-  if (!defaultWorkspace || resolve(workspace) !== resolve(defaultWorkspace)) return;
-
-  const { agents, groups } = openclawCfg;
-  const agentIds = new Set(agents.map((a) => a.id));
-
-  // Build expected routing from config: "groupId:topicId" → agentId
-  const expected = new Map(); // "groupId:topicId" → agentId
-  const groupHasTopics = new Map(); // groupId → boolean (has explicit topic config)
-
-  for (const [groupId, groupCfg] of Object.entries(groups)) {
-    const topics = groupCfg?.topics || {};
-    groupHasTopics.set(groupId, Object.keys(topics).length > 0);
-    for (const [topicId, topicCfg] of Object.entries(topics)) {
-      const key = `${groupId}:${topicId}`;
-      const assignedAgent = topicCfg?.agentId ? String(topicCfg.agentId) : null;
-      if (assignedAgent) {
-        expected.set(key, assignedAgent);
-      }
-    }
-  }
-
-  // Scan actual session transcripts across all agents
-  const actual = scanSessionRouting(agents);
-
-  // Compare actual vs expected
-  for (const [key, actualAgents] of actual) {
-    const [groupId, topicId] = key.split(":");
-    const expectedAgent = expected.get(key);
-    const groupCfg = groups[groupId];
-    const isKnownGroup = Boolean(groupCfg);
-
-    for (const actualAgent of actualAgents) {
-      // Skip legacy/test sessions
-      if (actualAgent === "zu") continue;
-
-      if (!isKnownGroup) {
-        // WD-ROUTE-003: messages from a group not in config at all
-        findings.push(makeFinding({
-          code: "WD-ROUTE-003",
-          level: "warn",
-          message: `Session exists for group ${groupId} topic ${topicId} on agent "${actualAgent}", but group is not in channels.telegram.groups config`,
-          path: `agent:${actualAgent}:sessions`,
-          details: { groupId, topicId, actualAgent, expectedAgent: null },
-        }));
-        continue;
-      }
-
-      if (!groupHasTopics.get(groupId)) {
-        // Group has no topic-level config — all topics go to the group's default agent.
-        // This is fine if the group is not a forum, but worth noting for forums.
-        // We skip this: non-forum groups or groups where all topics go to one agent.
-        continue;
-      }
-
-      if (!expectedAgent) {
-        // WD-ROUTE-001: topic is active but not in config → fell back to main
-        findings.push(makeFinding({
-          code: "WD-ROUTE-001",
-          level: "error",
-          message: `Topic ${topicId} in group ${groupId} has sessions on agent "${actualAgent}" but is not configured in channels.telegram.groups — messages fall back to default agent instead of the intended project agent`,
-          path: `channels.telegram.groups["${groupId}"].topics["${topicId}"]`,
-          fixable: true,
-          details: {
-            groupId,
-            topicId,
-            actualAgent,
-            expectedAgent: null,
-            fix: `Add topic "${topicId}" with the correct agentId to group ${groupId} in openclaw.json`,
-          },
-        }));
-        continue;
-      }
-
-      if (expectedAgent !== actualAgent) {
-        // WD-ROUTE-002: topic configured for agent A but sessions exist on agent B
-        findings.push(makeFinding({
-          code: "WD-ROUTE-002",
-          level: "error",
-          message: `Topic ${topicId} in group ${groupId} is configured for agent "${expectedAgent}" but sessions found on agent "${actualAgent}" — routing conflict or stale sessions from before config change`,
-          path: `channels.telegram.groups["${groupId}"].topics["${topicId}"]`,
-          details: {
-            groupId,
-            topicId,
-            actualAgent,
-            expectedAgent,
-          },
-        }));
-      }
-    }
-  }
-
-  // WD-ROUTE-004: configured topic has no sessions at all (info, not error)
-  for (const [key, expectedAgent] of expected) {
-    if (!actual.has(key)) {
-      const [groupId, topicId] = key.split(":");
+  const routeKey = /^agent:([A-Za-z0-9._-]+):telegram:group:(-[1-9][0-9]*):topic:([1-9][0-9]*)$/;
+  const observed = new Set();
+  for (const session of inventory.sessions) {
+    const match = typeof session?.key === "string" && routeKey.exec(session.key);
+    if (!match) continue;
+    const [, actualAgent, groupId, topicId] = match;
+    if (actualAgent === "zu" || (session.agentId && session.agentId !== actualAgent)) continue;
+    observed.add(`${groupId}:${topicId}`);
+    const group = groups[groupId];
+    if (!group) {
       findings.push(makeFinding({
-        code: "WD-ROUTE-004",
-        level: "info",
-        message: `Topic ${topicId} in group ${groupId} is configured for agent "${expectedAgent}" but has no sessions yet`,
+        code: "WD-ROUTE-003", level: "warn",
+        message: `Host inventory contains group ${groupId} topic ${topicId} on "${actualAgent}", but the group is not explicitly configured`,
+        details: { groupId, topicId, actualAgent, expectedAgent: null },
+      }));
+      continue;
+    }
+    const route = group.topics?.[topicId];
+    if (group.enabled === false || route?.enabled === false) continue;
+    const path = `channels.telegram.groups["${groupId}"].topics["${topicId}"]`;
+    if (route?.agentId) {
+      if (route.agentId !== actualAgent) findings.push(makeFinding({
+        code: "WD-ROUTE-002", level: "warn", path,
+        message: `Stored session is on "${actualAgent}", but the explicit route targets "${route.agentId}"; the session may predate the route`,
+        details: { groupId, topicId, actualAgent, expectedAgent: route.agentId },
+      }));
+      continue;
+    }
+
+    // Only infer a project owner from unanimous enabled sibling routes.
+    // A group with intentionally split ownership has no safe default inference.
+    const siblingAgents = new Set(Object.values(group.topics ?? {})
+      .filter(topic => topic?.enabled !== false && typeof topic?.agentId === "string" && topic.agentId)
+      .map(topic => topic.agentId));
+    if (siblingAgents.size !== 1 || siblingAgents.has("main")) continue;
+    const [expectedAgent] = siblingAgents;
+    findings.push(makeFinding({
+      code: "WD-ROUTE-001", level: "error", path,
+      message: `Observed topic has no explicit route; stored session is on "${actualAgent}", and enabled sibling routes target "${expectedAgent}"`,
+      details: { groupId, topicId, actualAgent, expectedAgent },
+    }));
+  }
+
+  if (!complete) return;
+  for (const [groupId, group] of Object.entries(groups)) {
+    if (group?.enabled === false) continue;
+    for (const [topicId, route] of Object.entries(group?.topics ?? {})) {
+      if (!route?.agentId || route.enabled === false || observed.has(`${groupId}:${topicId}`)) continue;
+      findings.push(makeFinding({
+        code: "WD-ROUTE-004", level: "info",
+        message: `Configured group ${groupId} topic ${topicId} has no stored sessions`,
         path: `channels.telegram.groups["${groupId}"].topics["${topicId}"]`,
-        details: { groupId, topicId, expectedAgent },
+        details: { groupId, topicId, expectedAgent: route.agentId },
       }));
     }
   }

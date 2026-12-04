@@ -51,6 +51,7 @@ then pass `--all`.
 | `--output <path>` | Write the same report to a file. |
 | `--no-core` | Skip the `validate.js` wrapper check. Useful for focused tests. |
 | `--no-qmd` | Skip QMD collection checks. Useful when QMD is unavailable. |
+| `--no-routing` | Skip Telegram topic route checks. |
 | `--no-hooks` | Skip runtime hook drift checks. Useful in isolated CI fixtures without OpenClaw. |
 | `--exit-zero-on-warn` | Return exit code `0` for warnings-only reports. Useful for cron/reporting jobs. |
 
@@ -113,6 +114,24 @@ parse human output for repairs; it treats non-zero exit as a core error.
 - `WD-HOOK-001` — Engram source hook exists but runtime hook is missing or not built; run `install-hooks.js --force` and restart OpenClaw.
 - `WD-HOOK-002` — runtime `handler.js` appears older than source `handler.ts`; reinstall hooks and restart OpenClaw.
 - `WD-HOOK-003` — runtime hook is missing `HOOK.md`.
+
+### Observed Telegram topic routing
+
+When the platform-default workspace is selected, the CLI compares effective
+Telegram group configuration with one read-only OpenClaw session inventory.
+Only session keys are used; transcripts are not read.
+
+- `WD-ROUTE-001` — an observed topic has no explicit route in a group whose
+  enabled sibling routes agree on one non-main agent. Reports the observed
+  and inferred expected agents. Inactive/pending topics without sessions,
+  intentionally disabled topics and groups with split ownership do not
+  produce this error.
+- `WD-ROUTE-002` — a stored session disagrees with an explicit route. This is a
+  warning: inventory may still contain sessions from before a route repair.
+- `WD-ROUTE-003` / `004` — observed group has no explicit group config, or a
+  configured topic has no stored sessions, respectively.
+- `WD-ROUTE-000` — route evidence is unavailable or partial; absence of a session
+  cannot establish that a topic is unused.
 
 ### QMD registry consistency
 
@@ -229,6 +248,17 @@ Expected files follow current domain templates:
 These checks are read-only. Repair is performed only by the explicit
 `oll-legacy-cutover.ts` and `oll-rollout.ts` workflows, which produce backup,
 quarantine, release, and rollback evidence. Watchdog never performs rollout.
+
+### Daily-note QMD binding failures
+
+`WD-MW-027` reports pending `qmd_binding_unavailable` observations immediately,
+grouped by the exact source session. A missing or invalid source is counted
+separately as unverified. For each verified session the auditor rechecks the
+current exact-session binding using a queued source date and reports a
+controlled diagnostic (for example, `missing exact-session collection`).
+This is a current preflight, not a reconstruction of the original failure.
+The auditor does not modify the queue, replay observations, read another
+workspace's notes or invoke QMD search, update or embed for this check.
 
 ### Worker → OLL receipt admission
 

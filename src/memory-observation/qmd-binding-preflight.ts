@@ -34,7 +34,9 @@ export type RuntimeQmdBindingResult = QmdBindingPreflightResult & {
   workspaceRegistryDigest: `sha256:${string}`;
 };
 
-function fail(message: string): never { throw new Error(message); }
+// Controlled diagnostic text: callers may report these messages, never raw I/O errors.
+export class QmdBindingPreflightError extends Error {}
+function fail(message: string): never { throw new QmdBindingPreflightError(message); }
 function nonEmpty(value: unknown, label: string): string { if (typeof value !== "string" || !value.trim()) fail(`${label} is required`); return value.trim(); }
 function dateInTimezone(instant: string, timezone: string): string { return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(instant)); }
 function isSymlink(path: string): boolean { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } }

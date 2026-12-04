@@ -399,7 +399,7 @@ Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 | `dev-project` | `kgEntity` in registry | Development, linked to KG, subagent on demand |
 | `cron-task` | — | Periodic tasks, subagent on schedule |
 | `topic-thread` | `topic: {chatId, topicId}` | Telegram topic as memory contour |
-| `peer-direct` | `peer: {chatId}` | Telegram DM as memory contour |
+| `peer-direct` | `peer: {chatId}` | [Telegram DMs in a shared workspace](references/peer-direct.md) |
 | `group-direct` | `group: {chatId}` | Telegram group without topics |
 | `meta-domain` | `topic` / `peer` / `group` | Vertical QMD access across lower-level workspaces. Uses `qmdCollections` array. Auto-propagates new domain collections. |
 

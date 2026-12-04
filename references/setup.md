@@ -19,6 +19,12 @@
   Init creates and verifies `skills/engram` as a symlink to the canonical
   skill so the generated cron entrypoints are available immediately.
 
+## Telegram DMs in a shared workspace
+
+Use the [peer-direct setup procedure](peer-direct.md) to add a user with
+separate domain rules and notes to a team agent. It covers both first-time
+activation and expanding the cohort of an existing batch Worker.
+
 ## QMD scheduler bootstrap (current contract)
 
 Workspace init delegates index freshness; it does **not** imply an enrolled,

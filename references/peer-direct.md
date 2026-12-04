@@ -1,0 +1,141 @@
+# Telegram personal chats in a shared workspace
+
+Use `peer-direct` when several teammates use one OpenClaw agent and share its
+workspace and library, but each Telegram DM needs its own domain instructions
+and daily notes. One batch Memory Worker serves the workspace. This is
+operational separation, not a read-access boundary between teammates in the
+same workspace: the QMD allowlist is workspace-wide. In each chat search its
+explicit collection first. Use separate workspaces when peer-level access
+control is required.
+
+## Prepare a peer
+
+1. Confirm the authorized Telegram user ID and the bot account ID from trusted
+   host routing/session metadata. Add exactly one explicit OpenClaw route for
+   that account and peer. Keep the existing owner, group, and other DM routes.
+   Set DM scope on this route, not in global session defaults. The placeholders
+   below stand for values from the target host:
+
+   ```json
+   {
+     "type": "route",
+     "agentId": "<team-agent>",
+     "match": {
+       "channel": "telegram",
+       "accountId": "<bot-account>",
+       "peer": { "kind": "direct", "id": "<telegram-user-id>" }
+     },
+     "session": { "dmScope": "per-account-channel-peer" }
+   }
+   ```
+
+   Read back the live route. The runtime key must be
+   `agent:<team-agent>:telegram:<bot-account>:direct:<telegram-user-id>`.
+   Confirm this key on a real inbound turn when available. Do not rewrite
+   stored session keys or move old conversations into the new partition.
+2. Create an active, unique domain with `peer.chatId` for the verified user:
+
+   ```bash
+   bun "$ENGRAM_DIR/scripts/add-domain.js" --workspace "$TEAM_WORKSPACE" \
+     --domain "$DOMAIN" --type peer-direct --peer "$TELEGRAM_USER_ID"
+   ```
+
+   Set up the domain's `agents.md` and domain files under
+   `memory/domains/<domain>/`. Name the exact DM collection in its search
+   instructions, keep common documents shared, and do not manually duplicate
+   Events/Decisions after the Worker owns capture. Verify
+   `openclaw hooks info engram-peer-domain-load --json` and the installed
+   bootstrap hook's domain selection. Domain creation alone does not activate
+   the Worker.
+3. Create the canonical daily-note directory
+   `memory/agent-<team-agent>/telegram-<bot-account>-direct-<telegram-user-id>/`
+   in the workspace. Register exactly one QMD collection for this directory in
+   the existing named index, with mask `*.md`. Add it to the workspace's owned
+   and readable policy and keep the domain-document collection separate.
+   Verify the name, root, mask and ownership in both the registry and actual
+   index. Give the rollout an immutable, regular-file snapshot of the
+   applicable QMD registry **inside the target workspace**, not a symlink.
+   Do not grant the owner workspace read access just to make preflight pass.
+
+## Activate the first cohort
+
+On a host update, first deploy matching Engram source, plugin and hooks without
+changing existing Worker authority. For an eligible plugin-only upgrade, use
+the [release rebind procedure](memory-recovery-operators.md); a workspace with
+no active projection must be activated separately.
+
+Use a single OpenClaw command job for the peer workspace, initially disabled.
+Its argv is `bun <canonical-engram>/scripts/memory-observation-batch-worker.ts
+--workspace <absolute-peer-workspace>`. Set its cwd to the peer workspace,
+disable delivery, choose free cron minutes against the live inventory, and
+record its actual scheduler ID. Do not create a job for each person or modify
+the existing owner job.
+
+From the canonical Engram installation, run the preflight with the complete
+comma-separated list of exact peer keys. Use the approved model, real job ID,
+and an operator-approved timestamp:
+
+```bash
+rollout="$ENGRAM_DIR/scripts/memory-observation-rollout.ts"
+peer_args=(
+  --workspace "$TEAM_WORKSPACE" --peer-session-keys "$PEER_KEYS"
+  --qmd-manifest "$QMD_SNAPSHOT" --scheduler-id "$JOB_ID"
+  --inference-model "$APPROVED_MODEL" --max-inference-calls 1
+  --approved-by "$OPERATOR_SOURCE" --approved-at "$APPROVED_AT"
+)
+bun "$rollout" plan-batch-canary "${peer_args[@]}"
+```
+
+Check every binding, QMD root and the active model boundary. When ready, apply
+the same plan inputs using the canonical activation command:
+
+```bash
+bun "$rollout" enable-batch-canary "${peer_args[@]}" \
+  --ack-loaded-plugin-readback --ack-canary --ack-foreground-offload \
+  --ack-decision-sidecars --ack-batch-cron --ack-immediate-evaluator-off \
+  --ack-kill-switch
+bun "$rollout" status --workspace "$TEAM_WORKSPACE"
+```
+
+Enable the staged job only after read-back confirms the v7 projection is active,
+all exact keys are present, and the observer owns Events/Decisions. Keep
+original owners and unrelated schedulers unchanged.
+
+## Add a user to an already active cohort
+
+Prepare the new route, domain and collection as above. Plan using **all**
+currently authorized peers plus the new peer, a new pinned registry snapshot,
+and the **existing** team scheduler ID. The peer list replaces the whole
+projection's authority set; it is not an additive flag. The current CLI rejects
+a different binding set on an active projection. A successful plan alone does
+not authorize replacement.
+
+Before replacement, arrange an operator-approved quiet window. Drain and
+verify the existing source, evaluator and daily-note/QMD work under the old
+projection; preserve the projection, rollout lineage and scheduler preimages.
+Changing the activation boundary can strand or supersede old pending work.
+Pause only the team job and verify no invocation is in flight. Use
+`bun "$rollout" disable --workspace "$TEAM_WORKSPACE" --approved-by "$OPERATOR_SOURCE" --ack-rollback`
+before applying the reviewed full cohort. If the drain or a lineage check
+fails, stop and resolve it using [supported recovery operators](memory-recovery-operators.md);
+do not edit the live projection, history or queue by hand. Recheck all old
+peers as well as the new one before resuming the same job. If the rollout
+cannot be completed, restore the verified preimages through the deployment's
+rollback procedure before resuming. No second Worker is needed.
+
+## Accept the change
+
+- Confirm the deployed hook selects the correct domain for each exact key and
+  does not inject a peer domain for an unknown peer. Check each QMD collection
+  with an explicit `-c`. Do not claim neighbor collections are technically
+  blocked within the shared workspace.
+- Check one terminal scheduler run. An idle run only proves the scheduler
+  starts. For each newly enrolled peer, follow a real inbound message with
+  an eligible Event or Decision through the exact Worker scope, unique daily
+  write and receipt, then index handoff, generation and scoped retrieval.
+  Do not send as the user or create fake evidence.
+- Verify the existing QMD coordinator separately. If it is disabled,
+  acknowledge that fresh search is not verified; collection registration or
+  an empty search does not prove indexing. Follow the
+  [QMD maintenance contract](qmd-global-maintenance.md) rather than creating
+  a coordinator for this workspace.

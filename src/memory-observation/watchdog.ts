@@ -7,9 +7,28 @@ import { sha256 } from "./ledger.ts";
 import { groupDomainOf, isGroupProjectionSchema } from "./group-bindings.ts";
 import { readIndexHandoff, readIndexGeneration } from "../qmd/index-provenance.ts";
 import { persistedDailyEffectProof } from "./applied-observation-proof.ts";
-import { QmdBindingPreflightError, resolveCanaryQmdRuntimeBinding } from "./qmd-binding-preflight.ts";
+import { resolveCanaryQmdRuntimeBinding } from "./qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../qmd/context.ts";
 import { splitCanonicalSessionKey } from "../session-key.ts";
+
+// Allow only known resolver diagnostics, never raw filesystem or config errors.
+const QMD_PREFLIGHT_DIAGNOSTICS = new Set([
+  "manifest is outside workspace or unavailable",
+  "manifest is not a canonical regular file",
+  "manifest is unreadable",
+  "workspace is missing from registry",
+  "workspace registry digest mismatch",
+  "exact session root is unavailable",
+  "missing exact-session collection",
+  "ambiguous exact-session collection",
+  "wrong index",
+  "wrong physical index",
+  "unowned or unreadable collection",
+  "collection not readable/owned",
+  "wrong owner/workspace",
+  "wrong root",
+  "symlink file escape",
+]);
 
 export type MemoryObservationFinding = { code: string; level: "error" | "warn" | "info"; message: string; path?: string; details?: unknown };
 /** Read-only reconciliation. Does not construct consumers, invoke inference, recover, or publish dirty state. */
@@ -113,7 +132,8 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
         });
         currentPreflight = "binding resolves now; queued outcome not yet reconciled";
       } catch (error) {
-        currentPreflight = error instanceof QmdBindingPreflightError ? error.message : "binding preflight unavailable";
+        currentPreflight = error instanceof Error && QMD_PREFLIGHT_DIAGNOSTICS.has(error.message)
+          ? error.message : "binding preflight unavailable";
       }
     }
     const session = runtimeSessionKey ?? "unverified session";

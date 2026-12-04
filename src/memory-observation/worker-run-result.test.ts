@@ -55,3 +55,17 @@ test("historical warnings cannot hide current failures or arbitrary blockers", (
     "blocked:UNKNOWN_BLOCKER", "daily_note:qmd_pending", "domains:qmd_pending", "evaluation:retry", "evaluation:terminal_failure"]);
   expect(result.warnings).toEqual(["blocked:SOURCE_AGE_EXCEEDED"]);
 });
+
+test("a missing collection on a family-bound group does not disable unrelated work", () => {
+  const missingGroupCollection = { status: "qmd_pending", reason: "QMD_BINDING_UNAVAILABLE", missingGroupCollection: true } as const;
+  expect(memoryWorkerRunResult({ applications: [missingGroupCollection, { status: "applied" }] })).toEqual({
+    status: "ok", exitCode: 0, errors: [], warnings: ["daily_note:FAMILY_GROUP_QMD_COLLECTION_MISSING"],
+  });
+  for (const otherFailure of [
+    { status: "qmd_pending", reason: "QMD_BINDING_UNAVAILABLE" },
+    { status: "qmd_pending", reason: "QMD_DIRTY_MARK_FAILED", missingGroupCollection: true },
+  ] as const) {
+    expect(memoryWorkerRunResult({ applications: [missingGroupCollection, otherFailure] }).errors)
+      .toEqual(["daily_note:qmd_pending"]);
+  }
+});

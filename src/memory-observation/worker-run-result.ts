@@ -7,7 +7,7 @@ import type { DailyNoteApplicatorResult } from "./daily-note-applicator.ts";
  */
 export function memoryWorkerRunResult(input: {
   evaluations?: readonly (Pick<BatchLiveRunResult, "status"> & { reason?: string })[];
-  applications?: readonly Pick<DailyNoteApplicatorResult, "status">[];
+  applications?: readonly (Pick<DailyNoteApplicatorResult, "status"> & { reason?: string; missingGroupCollection?: true })[];
   domains?: { indexedPending: number } | null;
   blockers?: readonly {reason:string}[];
 } = {}) {
@@ -27,6 +27,10 @@ export function memoryWorkerRunResult(input: {
     if (["retry", "terminal_failure", "blocked"].includes(result.status)) errors.add(`evaluation:${result.status}`);
   }
   for (const result of input.applications ?? []) {
+    if (result.status === "qmd_pending" && result.reason === "QMD_BINDING_UNAVAILABLE" && result.missingGroupCollection) {
+      warnings.add("daily_note:FAMILY_GROUP_QMD_COLLECTION_MISSING");
+      continue;
+    }
     if (["retry", "terminal_failure", "qmd_pending", "disabled"].includes(result.status)) errors.add(`daily_note:${result.status}`);
   }
   // This is failed dirty-mark delivery, NOT merely an unfinished embedding job.

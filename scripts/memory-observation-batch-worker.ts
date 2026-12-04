@@ -9,6 +9,8 @@ import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-ob
 import { assertSourceDebtPurgeSafe, scanSourceDebt } from "../src/memory-observation/source-debt.ts";
 import { memoryWorkerHealth } from "../src/memory-observation/worker-health.ts";
 import { memoryWorkerRunResult } from "../src/memory-observation/worker-run-result.ts";
+import { resolveCanaryQmdRuntimeBinding } from "../src/memory-observation/qmd-binding-preflight.ts";
+import { resolveQmdContext } from "../src/qmd/context.ts";
 import { tmpdir } from "node:os";
 import { memoryBatchIsIdle } from "../src/memory-observation/idle-preflight.ts";
 import { acquireProcessLease } from "../src/memory-observation/process-lease.ts";
@@ -134,7 +136,7 @@ if (memoryBatchIsIdle(workspace, topicWorkspace)) {
   const execution = memoryWorkerRunResult();
   emitRun({
     schema: "engram.memory-batch-live-run.v1", workspaceId, schedulerId: batch.schedulerId,
-    health, execution, fastPath: "no_pending_work", evaluation: idle, evaluationScope: null,
+    execution, health, fastPath: "no_pending_work", evaluation: idle, evaluationScope: null,
     apply: idle, applyScope: null,
     domains: topicWorkspace ? { status: "idle", applied: 0, indexedPending: 0 } : null,
     ...(topicWorkspace ? { applications: [{ result: idle, scope: null }] } : {}),
@@ -337,16 +339,35 @@ function currentProjectionForScope(scope: ObservationScope) {
   return current;
 }
 
-function applicatorFor(scope: ObservationScope): DailyNoteCanaryApplicator {
-  return new DailyNoteCanaryApplicator({
+function applicatorFor(scope: ObservationScope) {
+  let familyGroup = false;
+  let missingGroupCollection = false;
+  const applicator = new DailyNoteCanaryApplicator({
     workspace,
     resolveActivePolicy: () => {
       if (!existsSync(join(workspace, "memory-state", "memory-observation", "projection.json"))) return null;
       try {
-        return dailyPolicy(scope, currentProjectionForScope(scope));
+        const current = currentProjectionForScope(scope);
+        familyGroup = scope.runtimeSessionKey.startsWith(`agent:${workspaceId}:telegram:group:`)
+          && !current.bindings.some(binding => binding.runtimeSessionKey === scope.runtimeSessionKey);
+        return dailyPolicy(scope, current);
       } catch { return null; }
     },
+    qmdBindingResolver: input => {
+      try {
+        return resolveCanaryQmdRuntimeBinding({
+          ...input,
+          context: resolveQmdContext({ value: input.workspace, source: "explicit" }),
+        });
+      } catch (error) {
+        // A group captured only by a family selector has no dedicated
+        // writer destination. Keep the retry, without disabling other scopes.
+        missingGroupCollection = familyGroup && error instanceof Error && error.message === "missing exact-session collection";
+        throw error;
+      }
+    },
   });
+  return { applicator, missingGroupCollection: () => missingGroupCollection };
 }
 
 let evaluation: Awaited<ReturnType<BatchLiveWorker["processOne"]>> = { status: "idle" };
@@ -470,18 +491,19 @@ if (evaluations.length === priorCount || evaluations.length >= maxBatchesPerWake
 }
 } finally { releaseInference?.(); }
 
-const applications: { result: DailyNoteApplicatorResult; scope: ObservationScope | null }[] = [];
+const applications: { result: DailyNoteApplicatorResult; scope: ObservationScope | null; missingGroupCollection?: true }[] = [];
 for (let turn = 0; turn < 50; turn++) {
 const dueApplicators = collectScopes().map((candidate) => {
-  const applicator = applicatorFor(candidate.scope);
+  const { applicator, missingGroupCollection } = applicatorFor(candidate.scope);
   applicator.reconcile();
-  return { ...candidate, applicator, dueAt: applicator.nextDueAt() };
+  return { ...candidate, applicator, missingGroupCollection, dueAt: applicator.nextDueAt() };
 }).filter((candidate) => candidate.dueAt !== null)
   .sort((left, right) => left.dueAt!.getTime() - right.dueAt!.getTime()
     || left.scope.runtimeSessionKey.localeCompare(right.scope.runtimeSessionKey));
 const applyTarget = dueApplicators[0] ?? null;
 const apply = applyTarget ? await applyTarget.applicator.processOne() : { status: "idle" as const };
-applications.push({ result: apply, scope: applyTarget?.scope ?? null });
+applications.push({ result: apply, scope: applyTarget?.scope ?? null,
+  ...(apply.status === "qmd_pending" && applyTarget?.missingGroupCollection() ? { missingGroupCollection: true } : {}) });
 if (!applyTarget || ["idle", "busy", "disabled"].includes(apply.status)) break;
 }
 const apply = applications[0]?.result ?? { status: "idle" }, applyScope = applications[0]?.scope ?? null;
@@ -492,8 +514,12 @@ const health = memoryWorkerHealth(workspace);
 if(qualityBlockers.size){health.status="degraded";health.reasons.push("quality_pending_bundle_requires_reconciliation",...new Set(qualityBlockers.values()));}
 if(historicalBlockers.size){health.status="degraded";health.reasons.push(...new Set(historicalBlockers.values()));}
 const execution = memoryWorkerRunResult({ evaluations: evaluations.map(entry => entry.result),
-  applications: applications.map(entry => entry.result), domains,
+  applications: applications.map(({ result, missingGroupCollection }) => ({ ...result, missingGroupCollection })), domains,
   blockers:[...qualityBlockers.values(),...historicalBlockers.values()].map(reason=>({reason})) });
+if (applications.some(entry => entry.missingGroupCollection)) {
+  health.status = "degraded";
+  health.reasons.push("FAMILY_GROUP_QMD_COLLECTION_MISSING");
+}
 process.exitCode = execution.exitCode;
 emitRun({
   schema: "engram.memory-batch-live-run.v1",
@@ -502,8 +528,8 @@ emitRun({
   evaluation,
   evaluationScope,
   evaluations,
-  health,
   execution,
+  health,
   maxBatchesPerWake,
   qualityBlockedScopes:[...qualityBlockers.keys()],
   qualityBlockers:[...qualityBlockers].map(([runtimeSessionKey,reason])=>({runtimeSessionKey,reason})),

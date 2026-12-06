@@ -70,7 +70,7 @@ export function migrateQuoteFailureToContextual(options: QuoteProducerMigrationO
   const oldKey = key(options.oldJobId), oldJobFile = join(batch, "jobs", oldKey + ".json");
   const oldJob = readJson<BatchLiveJobV1>(oldJobFile), scope = scopeOf(oldJob.partition);
   if (oldJob.schema !== BATCH_LIVE_JOB_SCHEMA || oldJob.jobId !== options.oldJobId || !same(scope, options.targetPolicy.exactScope)
-    || !Array.isArray(options.expectedSourceTraceIds) || !options.expectedSourceTraceIds.length || options.expectedSourceTraceIds.length > 2
+    || !Array.isArray(options.expectedSourceTraceIds) || !options.expectedSourceTraceIds.length
     || !same(options.expectedSourceTraceIds, oldJob.bundle.sourceRefs.map(s => s.traceId))
     || new Set(options.expectedSourceTraceIds).size !== options.expectedSourceTraceIds.length) fail("MIGRATION_SOURCE_SET_MISMATCH");
   const operation = { schema: PRODUCER_MIGRATION_SCHEMA, oldJobId: options.oldJobId, targetEvaluationPolicyDigest: options.targetPolicy.evaluationPolicyDigest,

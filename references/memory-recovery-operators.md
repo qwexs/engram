@@ -126,7 +126,9 @@ requeued or declared skipped/closed by either scheduling path.
 `migrateQuoteFailureToContextual` in `quote-producer-migration.ts` is a library
 operator for an exact exhausted v1 `batch_source_quote_mismatch`. It requires
 the reviewed source set, failure ID, explicit approval and a current authorized
-contextual target policy. It is not a generic fallback or retry mechanism.
+contextual target policy. The complete original bundle must fit the current
+target policy’s turn and evidence limits. It is not a generic fallback or retry
+mechanism.
 
 The envelope, raw evidence, source digests, TTL, partition and complete bundle
 remain unchanged. The old failure/done/result identity is archived; only a new

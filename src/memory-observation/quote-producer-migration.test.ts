@@ -174,22 +174,27 @@ test("a live evaluator lease rejects migration before any journal mutation", () 
   try { expect(() => migrateQuoteFailureToContextual({ ...f.input, apply: true })).toThrow("held"); expect(snapshot(f.workspace)).toEqual(before); }
   finally { release(); }
 });
-function twoSources() {
+function multiSourceBatch(sourceCount: number) {
   const f = setup(), job = read(f.oldJobPath), envelope = read(f.envelopePath), evidence = read(f.evidencePath), queue = read(f.queuePath);
-  const sourceTurnId = "channel-user:v1:" + "b".repeat(64), traceId = deriveTraceId("main", envelope.scope.runtimeSessionKey, sourceTurnId);
-  const evidence2 = { ...evidence, traceId, payload: { user: "synthetic second source" } };
-  const identity2 = { schema: evidence2.schema, traceId, scope: evidence2.scope, payload: evidence2.payload };
-  const envelope2 = { ...envelope, traceId, sourceTurnId, sourceDigest: deriveSourceDigest(sourceTurnId, envelope.scope, envelope.sourceCompletedAt), evidenceDigest: sha256(identity2),
-    evidenceRefs: [{ kind: "source-turn", ref: sourceTurnId, digest: sha256("second source") }] };
-  const cpDir = join(f.state, "v1/pre-admission/checkpoints"), cp = read(join(cpDir, readdirSync(cpDir)[0]!));
-  const candidateId = deriveAdmissionCandidateId({ workspaceId: "main", runtimeSessionKey: envelope.scope.runtimeSessionKey, channel: "telegram", inboundMessageId: "2" });
-  const { checkpointDigest, ...cpBase } = cp, next = { ...cpBase, candidateId, inboundMessageId: "2", sourceTurnId, runId: "run-second" };
-  write(join(cpDir, candidateId.slice(7) + ".json"), { ...next, checkpointDigest: sha256(next) });
-  write(join(f.state, "v1/envelopes", traceId.slice(7) + ".json"), envelope2);
-  write(join(f.state, "v1/evidence", traceId.slice(7) + ".json"), evidence2);
-  write(join(f.state, "v1/queues/evaluator", traceId.slice(7) + ".json"), { ...queue, traceId });
+  const sources = [{ envelope, evidence }];
+  for (let index = 2; index <= sourceCount; index++) {
+    const sourceTurnId = "channel-user:v1:" + index.toString(16).padStart(64, "0"), traceId = deriveTraceId("main", envelope.scope.runtimeSessionKey, sourceTurnId);
+    const messageId = String(index);
+    const evidence2 = { ...evidence, traceId, payload: { user: "synthetic second source" } };
+    const identity2 = { schema: evidence2.schema, traceId, scope: evidence2.scope, payload: evidence2.payload };
+    const envelope2 = { ...envelope, traceId, sourceTurnId, sourceDigest: deriveSourceDigest(sourceTurnId, envelope.scope, envelope.sourceCompletedAt), evidenceDigest: sha256(identity2),
+      evidenceRefs: [{ kind: "source-turn", ref: sourceTurnId, digest: sha256("second source") }] };
+    const cpDir = join(f.state, "v1/pre-admission/checkpoints"), cp = read(join(cpDir, readdirSync(cpDir)[0]!));
+    const candidateId = deriveAdmissionCandidateId({ workspaceId: "main", runtimeSessionKey: envelope.scope.runtimeSessionKey, channel: "telegram", inboundMessageId: messageId });
+    const { checkpointDigest, ...cpBase } = cp, next = { ...cpBase, candidateId, inboundMessageId: messageId, sourceTurnId, runId: "run-" + messageId };
+    write(join(cpDir, candidateId.slice(7) + ".json"), { ...next, checkpointDigest: sha256(next) });
+    write(join(f.state, "v1/envelopes", traceId.slice(7) + ".json"), envelope2);
+    write(join(f.state, "v1/evidence", traceId.slice(7) + ".json"), evidence2);
+    write(join(f.state, "v1/queues/evaluator", traceId.slice(7) + ".json"), { ...queue, traceId });
+    sources.push({ envelope: envelope2, evidence: evidence2 });
+  }
   const bundle = compileBatchFrame({ schema: "engram.memory-batch-source-frame.v1", partition: job.partition, sealedAt: job.createdAt,
-    sources: [{ envelope, evidence }, { envelope: envelope2, evidence: evidence2 }].sort((a,b) => a.envelope.traceId.localeCompare(b.envelope.traceId)) }, { schema: "engram.memory-batch-compiler-config.v1", inactivityGapMs: 1000,
+    sources: sources.sort((a,b) => a.envelope.traceId.localeCompare(b.envelope.traceId)) }, { schema: "engram.memory-batch-compiler-config.v1", inactivityGapMs: 1000,
     maxTurns: 100, maxEvidenceBytes: 100000, maxAgeMs: 1000 }).bundles[0]!;
   const oldJobId = sha256({ schema: job.schema, partition: job.partition, evaluationPolicyDigest: job.evaluationPolicyDigest, bundleId: bundle.bundleId });
   const nextJob = { ...job, jobId: oldJobId, bundle }, { failureId, ...oldFailureBase } = read(f.failurePath);
@@ -199,8 +204,23 @@ function twoSources() {
   write(oldJobPath, nextJob); write(failurePath, failure); write(join(f.base, "done", oldJobId.slice(7) + ".json"), failure);
   return { ...f, jobId: oldJobId, oldJobPath, failurePath, input: { ...f.input, oldJobId, expectedFailureId: failure.failureId, expectedSourceTraceIds: failureBase.traceIds } };
 }
+test("migrates an intact eight-source bundle at the configured turn limit", () => {
+  const f = multiSourceBatch(8);
+  f.projection.evaluation.batch.maxTurns = f.targetPolicy.maxTurns = 7;
+  write(f.projectionPath, f.projection);
+  const before = snapshot(f.workspace);
+  expect(() => migrateQuoteFailureToContextual({ ...f.input, apply: true })).toThrow("MIGRATION_TARGET_OR_SCOPE_CHANGED");
+  expect(snapshot(f.workspace)).toEqual(before);
+
+  f.projection.evaluation.batch.maxTurns = f.targetPolicy.maxTurns = 8;
+  write(f.projectionPath, f.projection);
+  const result = migrateQuoteFailureToContextual({ ...f.input, apply: true });
+  expect(result.status).toBe("ready_for_evaluation");
+  expect(read(join(f.base, "jobs", result.newJobId.slice(7) + ".json")).bundle).toEqual(read(f.oldJobPath).bundle);
+  expect(sourceDebtSnapshot(f.workspace).openIds).toHaveLength(8);
+});
 test("crash halfway through a two-source queue reset cannot be claimed by a regular Worker", async () => {
-  const f = twoSources(); expect(() => migrateQuoteFailureToContextual({ ...f.input, apply: true, faultAt: "after_queue_requeue" })).toThrow();
+  const f = multiSourceBatch(2); expect(() => migrateQuoteFailureToContextual({ ...f.input, apply: true, faultAt: "after_queue_requeue" })).toThrow();
   const statuses = f.input.expectedSourceTraceIds.map(id => read(join(f.state, "v1/queues/evaluator", id.slice(7) + ".json")).status).sort();
   expect(statuses).toEqual(["queued", "terminal"]); expect(await blockedWorker(f).processOne()).toEqual({ status: "blocked", reason: "producer_migration_incomplete" });
   expect(migrateQuoteFailureToContextual({ ...f.input, apply: true }).status).toBe("ready_for_evaluation");

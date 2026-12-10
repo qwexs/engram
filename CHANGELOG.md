@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **fix(context): preserve complete domain instructions inside a bounded capsule.**
+  Share one read-only builder between the context-delivery adapter and legacy
+  topic/peer loaders. Reserve the full ruleset before optional whole decisions
+  and status records, skip oversized optional records without blocking later
+  ones, and stop injecting raw changelog tails. Count final UTF-8 framing and
+  markers; report `DOMAIN_INSTRUCTIONS_TOO_LARGE` instead of silently delivering
+  a partial ruleset. Keep scope/snapshot guards and deployment ownership intact.
+
 - **fix(memory): recover bounded coverage failures under their exact execution profile.**
   Extend the existing explicit terminal-retry operator to rejected source
   coverage outputs and immutable profile-backed jobs. Pin registry identity,

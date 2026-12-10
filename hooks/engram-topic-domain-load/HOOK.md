@@ -45,6 +45,16 @@ a reply.
 
 No idempotency hash check is needed: bootstrap fires once per session.
 
+## Domain byte budget
+
+Selection uses the shared read-only `buildBoundedDomainContext` builder:
+complete domain instructions first, then whole recent decisions and status
+records in the remaining budget. The entire legacy payload is capped at
+12 KiB UTF-8, including framing and markers. Raw changelog is not automatically
+included. Oversized optional records are skipped; oversized mandatory rules
+skip injection with `DOMAIN_INSTRUCTIONS_TOO_LARGE` in the log. This does not
+activate the context-delivery owner or change routing/ownership.
+
 ## Pair with
 
 - `engram-peer-domain-load` (sister — peer-DM + group-direct bindings)

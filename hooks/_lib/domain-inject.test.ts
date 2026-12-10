@@ -198,7 +198,7 @@ describe("buildDomainPayload", () => {
   test("decisions count from file", () => {
     const out = buildDomainPayload(baseOpts());
     // 2 decisions were written in beforeEach.
-    expect(out).toContain("2 принятых решений");
+    expect(out).toContain("Accepted decisions: 2");
   });
 
   test("trailer line uses sessionKind", () => {
@@ -209,9 +209,19 @@ describe("buildDomainPayload", () => {
     expect(out2).toContain("session=peer-direct");
   });
 
-  test("last changelog entry surface", () => {
+  test("raw changelog is not an automatic prompt source", () => {
     const out = buildDomainPayload(baseOpts());
-    expect(out).toContain("Did more."); // last entry's body
+    expect(out).not.toContain("Did more.");
+  });
+
+  test("bounds the full legacy wrapper without evicting complete instructions", () => {
+    writeFileSync(TEST_FILES.statusPath, "# Status\n\n" + "я".repeat(30_000) + "\n\n- Small current record.\n");
+    writeFileSync(TEST_FILES.changelogPath, "## 2026-07-01\n" + "c".repeat(300_000));
+    const instructions = "# Rules\n\n## Role\nKeep the exact scope.\n\n## Tail\nNever omit this rule.";
+    const out = buildDomainPayload({ ...baseOpts(), agents: { body: instructions, source: "file" } });
+    expect(Buffer.byteLength(out, "utf8")).toBeLessThanOrEqual(12 * 1024);
+    expect(out).toContain(instructions);
+    expect(out).toContain("Small current record.");
   });
 
   test("status body surfaced", () => {

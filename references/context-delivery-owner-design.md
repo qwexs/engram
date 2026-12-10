@@ -146,6 +146,32 @@ remaining total cap. A configured minimum `contextTokenBudget` may make the
 owner fail closed for small windows; no code may claim to know remaining
 tokens.
 
+### Domain body selection
+
+Both the exact-bound source adapter and legacy topic/peer loaders use
+`buildBoundedDomainContext`. The complete `agents.md` body is mandatory and
+comes first. Optional accepted decisions (newest first; up to three complete
+records, 2 KiB per record / 4 KiB total) precede whole status records (reverse
+file order; at most 2 KiB per record). Each candidate is measured in the final UTF-8 wrapper; a record
+that does not fit is skipped, not cut, and does not block later candidates.
+A bounded footer reports omitted optional record counts.
+
+The raw `changelog.md` tail is no longer an automatic prompt source. Its
+contents and receipts are unchanged and remain available for explicit lookup.
+Managed status already filters superseded entries; the reader does not replay
+historical changelog entries. This is a read-side fix, not a new memory writer.
+
+If complete instructions plus mandatory framing do not fit, the adapter emits
+`DOMAIN_INSTRUCTIONS_TOO_LARGE` and selects no partial domain block. Legacy
+loaders skip injection and log the same code with required/cap bytes. Legacy
+payloads use the standard 12 KiB domain cap, counting their full wrapper;
+modern adapters use the existing policy cap, counting source markers too.
+A too-large ruleset needs explicit instruction cleanup or a justified budget
+change, not silent truncation. No delivery mode, scheduler or host setting is
+changed by this selection contract. A local resolver pass is not live delivery
+proof; rollout still requires bundle/digest read-back and natural-source model
+input verification through the existing deployment workflow.
+
 The owner policy schema is `engram.context-delivery-owner-policy.v2`. Stage 2
 added the exact `session` cap before any policy was installed; the unreleased
 three-source v1 shape is rejected rather than silently reinterpreted.
@@ -214,6 +240,7 @@ Stable reasons include:
 - `SESSION_UNRESOLVED`, `WORKSPACE_MISMATCH`, `SCOPE_DENIED`
 - `AUTH_DENIED`, `AMBIGUOUS_ACTOR`, `DOMAIN_UNBOUND`
 - `SNAPSHOT_UNAVAILABLE`, `SOURCE_MISSING`, `SOURCE_INVALID`
+- `DOMAIN_INSTRUCTIONS_TOO_LARGE` (complete ruleset cannot fit)
 - `BUDGET_SOURCE_CAP`, `BUDGET_TOTAL_CAP`, `HOST_CONTEXT_BUDGET_TOO_SMALL`
 - `DUPLICATE_SOURCE`, `INTERNAL_ERROR`
 

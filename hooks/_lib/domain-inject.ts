@@ -2,11 +2,10 @@
  * Domain-injection helpers shared by all v2+ engram `*-domain-load` hooks.
  *
  * Provides the canonical pipeline for building and idempotently delivering
- * a domain context payload (decisions + status + last changelog entry +
- * agents body) into a session. Used by:
+ * a bounded domain context payload (complete agents body + optional
+ * decisions and status records) into a session. Used by:
  *
  *   - `engram-topic-domain-load` (Telegram topic-thread bindings)
- *   - `engram-peer-domain-load` (Telegram DM + group-without-topics bindings)
  *   - `engram-peer-domain-load` (Telegram DM + group-without-topics bindings)
  *   - any future `*-domain-load` hook matching the system-event pattern
  *
@@ -29,6 +28,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readLatestSystemEventHash } from "./system-event.js";
+import { buildBoundedDomainContext, DEFAULT_DOMAIN_CONTEXT_BYTES } from "../../src/context-delivery/domain-context.ts";
 
 const NEWLINE = /\r?\n/;
 
@@ -130,10 +130,6 @@ export function buildDomainPayload(params: BuildDomainPayloadOpts): string {
     files,
   } = params;
 
-  const decisionsCount = countDecisions(files.decisionsPath);
-  const statusBody = head(files.statusPath, 40);
-  const changelogLast = lastChangelogEntry(files.changelogPath);
-
   const fallbackNote =
     agents.source === "fallback"
       ? `
@@ -151,34 +147,27 @@ export function buildDomainPayload(params: BuildDomainPayloadOpts): string {
         ? `DM \`${sessionLocation}\``
         : `group \`${sessionLocation}\``;
 
-  return `🧠 <b>Engram Domain Context (auto)</b> · <code>${sessionKind}</code>
+  const wrap = (body: string) => `🧠 <b>Engram Domain Context (auto)</b> · <code>${sessionKind}</code>
 <!-- engram-system-event-hash:${contentHash} -->
 
-<b>Domain</b>: \`${domainName}\` (${domainEntry.type})
 <b>Session</b>: ${sessionLabel}
 <b>KG entity</b>: ${domainEntry.kgEntity ? `\`${domainEntry.kgEntity}\`` : "—"}
 
-<details><summary><b>Status</b> (${decisionsCount} принятых решений в decisions.md)</summary>
-
-${statusBody.trim() || "_status.md пуст_"}
-
-</details>
-
-<details><summary><b>Последняя запись changelog.md</b></summary>
-
-${changelogLast || "_changelog.md пуст_"}
-
-</details>
-
----
-
 🧭 <b>Domain AGENTS (auto)</b>${fallbackNote}
 
-${agents.body.trim()}
-
----
+${body}
 
 <i>auto-injected by engram v2 (system-event delivery) · hash=${contentHash} · source=${agents.source} · session=${sessionKind}</i>`;
+  const readOptional = (path: string) => existsSync(path) ? readFileSync(path, "utf8") : "";
+  return wrap(buildBoundedDomainContext({
+    domainName,
+    domainType: domainEntry.type,
+    instructions: agents.body,
+    decisions: readOptional(files.decisionsPath),
+    status: readOptional(files.statusPath),
+    maxBytes: DEFAULT_DOMAIN_CONTEXT_BYTES,
+    measure: (body) => Buffer.byteLength(wrap(body), "utf8"),
+  }));
 }
 
 /**

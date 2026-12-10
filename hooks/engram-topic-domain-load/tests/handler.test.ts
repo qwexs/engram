@@ -11,7 +11,7 @@
  *   - v4 contract: for `message:received` and `agent:bootstrap` events whose
  *     session kind is `topic-thread` and that match a bound domain in
  *     `memory/domains/registry.json`, the handler pushes the domain payload
- *     (decisions + status + last changelog entry + agents body) into
+ *     (complete agents body + optional decisions and status records) into
  *     `event.messages`. The daily-note file is NOT touched, no system event
  *     is enqueued, no `openclaw` subprocess is spawned. Idempotency is
  *     delegated to the OpenClaw bootstrap pipeline (bootstrap is one-shot).
@@ -188,7 +188,7 @@ describe("engram-topic-domain-load v4 — bootstrap delivery", () => {
         expect(payload).toContain("Domain");
         expect(payload).toContain("engram");
         expect(payload).toContain("Status");
-        expect(payload).toContain("changelog");
+        expect(payload).not.toContain("Did the thing.");
         // System-event hash marker (8-hex, the canonical v4 marker)
         expect(payload).toMatch(/engram-system-event-hash:[a-f0-9]{8}/);
         // Agents block (fallback because no agents.md was created)
@@ -275,9 +275,8 @@ describe("engram-topic-domain-load v4 — bootstrap delivery", () => {
 
         expect(event.messages).toHaveLength(1);
         const payload = event.messages[0];
-        // status.md / changelog.md missing → Russian placeholder text
-        expect(payload).toContain("_status.md пуст_");
-        expect(payload).toContain("_changelog.md пуст_");
+        // Optional status is empty; raw changelog is never auto-injected.
+        expect(payload).toContain("## Status\n_empty_");
         // agents.md missing → fallback + ⚠️
         expect(payload).toContain("fallback");
         expect(payload).toContain("⚠️");

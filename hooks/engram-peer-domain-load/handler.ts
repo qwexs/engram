@@ -1,3 +1,4 @@
+import { DomainInstructionsBudgetError } from "../../src/context-delivery/domain-context.ts";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveDomainFromEvent } from "../_lib/domain-resolve.js";
@@ -79,15 +80,22 @@ const handler = async (event: any) => {
   });
 
   // --- Build payload ---
-  const payload = buildDomainPayload({
-    domainName,
-    domainEntry,
-    sessionKind,
-    sessionLocation,
-    contentHash,
-    agents,
-    files,
-  });
+  let payload: string;
+  try {
+    payload = buildDomainPayload({
+      domainName,
+      domainEntry,
+      sessionKind,
+      sessionLocation,
+      contentHash,
+      agents,
+      files,
+    });
+  } catch (error) {
+    if (!(error instanceof DomainInstructionsBudgetError)) throw error;
+    console.warn(`[engram-domain-load] Skipped domain "${domainName}": ${error.message}`);
+    return;
+  }
 
   // --- Inject via event.messages (becomes part of bootstrap context) ---
   if (Array.isArray(event.messages)) {

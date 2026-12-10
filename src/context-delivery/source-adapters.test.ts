@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { KG_V3_AUTHORITY_SCHEMA, KG_V3_SCHEMA_DIGEST } from "../kg-v3/index.ts";
@@ -123,13 +123,14 @@ describe("context delivery source adapters", () => {
     expect(outcome.status).toBe("selected");
     if (outcome.status === "selected") {
       expect(outcome.block.content).toContain("Accepted decisions: 1");
-      expect(outcome.block.content).toContain("Prepared");
+      expect(outcome.block.content).not.toContain("Prepared");
+      expect(outcome.block.content).toContain("Ready");
       expect(outcome.block.content).toContain("Use project vocabulary");
       expect(outcome.block.content).toContain("Keep the launch date");
     }
   });
 
-  test("counts only real domain decisions and never lets enrichment evict the base block", () => {
+  test("preserves all instructions despite oversized status and changelog", () => {
     const env = fixture("project");
     json(join(env.workspace, "memory", "domains", "registry.json"), {
       domains: { launch: { type: "topic-thread", topic: { chatId: "-1001", topicId: "42" } } },
@@ -137,8 +138,8 @@ describe("context delivery source adapters", () => {
     const domainDir = join(env.workspace, "memory", "domains", "launch");
     mkdirSync(domainDir, { recursive: true });
     writeFileSync(join(domainDir, "decisions.md"), `# Decisions\n\n<!-- ### fake comment -->\n\`\`\`md\n### fake fenced\n\`\`\`\n### One\nKeep one.\n### Two\nKeep two.\n### Three\nKeep three.\n## Later\nMust not join decision three.\n`);
-    writeFileSync(join(domainDir, "status.md"), `# Status\n\n${"s".repeat(1_500)}\n`);
-    writeFileSync(join(domainDir, "changelog.md"), `# Changelog\n\n## 2026-09-18\n${"c".repeat(700)}\n`);
+    writeFileSync(join(domainDir, "status.md"), `# Status\n\n${"s".repeat(50_000)}\n`);
+    writeFileSync(join(domainDir, "changelog.md"), `# Changelog\n\n## 2026-09-18\n${"c".repeat(300_000)}\n`);
     writeFileSync(join(domainDir, "agents.md"), `# Domain agent\n\n## Role\nKeep the exact domain.\n\n## Large rules\n${Array.from({ length: 80 }, (_, index) => `- Rule ${index}: ${"a".repeat(120)}`).join("\n")}\n\n## Tail\nPreserve complete records.\n`);
     const outcome = resolveDomainContextSource({
       workspace: env.workspace,
@@ -154,8 +155,30 @@ describe("context delivery source adapters", () => {
       expect(outcome.block.content).not.toContain("fake fenced");
       expect(outcome.block.content).not.toContain("Must not join decision three");
       expect(renderedDeliverySourceBytes(outcome.block)).toBeLessThanOrEqual(12 * 1024);
-      expect(outcome.block.content).not.toContain("## Tail");
+      expect(outcome.block.content).toContain("## Tail");
     }
+  });
+
+  test("reports oversized mandatory instructions without selecting a partial block", () => {
+    const env = fixture("project");
+    json(join(env.workspace, "memory/domains/registry.json"), {
+      domains: { launch: { type: "topic-thread", topic: { chatId: "-1001", topicId: "42" } } },
+    });
+    const dir = join(env.workspace, "memory/domains/launch");
+    mkdirSync(dir, { recursive: true });
+    const files = { "decisions.md": "", "status.md": "", "changelog.md": "", "agents.md": "# Rules\n" + "я".repeat(7000) + "\n## Last rule\nNo partial policy." };
+    for (const [file, body] of Object.entries(files)) writeFileSync(join(dir, file), body);
+    const request = { ...env, scope: parseCanonicalSessionKey("agent:project:telegram:group:-1001:topic:42")!, maxRenderedBytes: 12288 };
+    expect(resolveDomainContextSource(request)).toEqual({ source: "domain", status: "omitted", reason: "DOMAIN_INSTRUCTIONS_TOO_LARGE" });
+    // Selection must not compact or mutate the canonical sources.
+    for (const [file, body] of Object.entries(files)) expect(readFileSync(join(dir, file), "utf8")).toBe(body);
+    expect(resolveDomainContextSource({ ...request, scope: parseCanonicalSessionKey("agent:project:telegram:group:-1001:topic:43")! }))
+      .toEqual({ source: "domain", status: "omitted", reason: "DOMAIN_UNBOUND" });
+    const outside = join(env.stateRoot, "agents.md");
+    writeFileSync(outside, "# Private other scope");
+    rmSync(join(dir, "agents.md"));
+    symlinkSync(outside, join(dir, "agents.md"));
+    expect(() => resolveDomainContextSource(request)).toThrow("context source path escapes workspace");
   });
 
   test("splits selected blocks and fail-closed omissions for the renderer", () => {

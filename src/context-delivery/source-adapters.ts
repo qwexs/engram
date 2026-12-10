@@ -13,11 +13,7 @@ import type {
 } from "./contracts.ts";
 import { renderedDeliverySourceBytes } from "./contracts.ts";
 import { resolveExactDomainBinding } from "./domain-source.ts";
-import {
-  h2MarkdownBlocks,
-  h3MarkdownRecords,
-  neutralizeDeliveryMarkers,
-} from "./markdown-records.ts";
+import { buildBoundedDomainContext, DomainInstructionsBudgetError } from "./domain-context.ts";
 
 export class DeliverySourceAdapterError extends Error {
   constructor(readonly reason: DeliveryReason, message: string) {
@@ -102,51 +98,6 @@ export function resolveOllContextSource(options: {
   };
 }
 
-function firstLines(text: string, count: number): string {
-  return text.replace(/\r/g, "").split("\n").slice(0, count).join("\n").trim();
-}
-
-function lastChangelogEntry(text: string): string {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const starts = lines.flatMap((line, index) => /^##\s+\d{4}-\d{2}-\d{2}/.test(line) ? [index] : []);
-  return starts.length ? lines.slice(starts.at(-1)!).join("\n").trim() : "";
-}
-
-function recentDecisionEntries(records: string[], count: number): string[] {
-  const selected: string[] = [];
-  let bytes = 0;
-  for (const entry of records.slice().reverse()) {
-    const size = Buffer.byteLength(entry, "utf8");
-    if (size > 2 * 1024 || bytes + size > 4 * 1024) continue;
-    selected.push(neutralizeDeliveryMarkers(entry));
-    bytes += size;
-    if (selected.length === count) break;
-  }
-  return selected;
-}
-
-function domainContent(options: {
-  head: string[];
-  decisions: string[];
-  changelog: string[];
-  instructions: string[];
-}): string {
-  return [
-    ...options.head,
-    "## Recent accepted decisions",
-    options.decisions.length ? options.decisions.join("\n\n") : "_empty_",
-    "",
-    ...options.changelog,
-    "",
-    "## Domain instructions",
-    options.instructions.length ? options.instructions.join("\n\n") : "_empty_",
-  ].join("\n");
-}
-
-function domainBlockFits(content: string, maxRenderedBytes: number): boolean {
-  return renderedDeliverySourceBytes({ source: "domain", artifactDigest: sha256(content), content }) <= maxRenderedBytes;
-}
-
 export function resolveDomainContextSource(options: {
   workspace: string;
   workspaceId: string;
@@ -170,51 +121,22 @@ export function resolveDomainContextSource(options: {
   if (sha256(registryBefore) !== sha256(registryAfter)) {
     return { source: "domain", status: "omitted", reason: "SNAPSHOT_UNAVAILABLE" };
   }
-  const decisionRecords = h3MarkdownRecords(decisions);
-  const decisionsCount = decisionRecords.length;
-  const recentDecisions = recentDecisionEntries(decisionRecords, 3);
-  const head = [
-    "# Engram Domain Context",
-    `Domain: ${binding.domainName}`,
-    `Type: ${binding.domainType}`,
-    `Accepted decisions: ${decisionsCount}`,
-    "",
-    "## Status",
-    neutralizeDeliveryMarkers(firstLines(status, 40)) || "_empty_",
-    "",
-  ];
-  const changelogSection = [
-    "## Latest changelog entry",
-    neutralizeDeliveryMarkers(lastChangelogEntry(changelog)) || "_empty_",
-  ];
-  const selectedInstructions: string[] = [];
-  const instructionBlocks = h2MarkdownBlocks(neutralizeDeliveryMarkers(agents.trim()));
-  let content = domainContent({ head, decisions: [], changelog: changelogSection, instructions: selectedInstructions });
-  if (!domainBlockFits(content, options.maxRenderedBytes)) {
-    return { source: "domain", status: "omitted", reason: "BUDGET_SOURCE_CAP" };
-  }
-  for (const instruction of instructionBlocks) {
-    const candidate = domainContent({
-      head,
-      decisions: [],
-      changelog: changelogSection,
-      instructions: [...selectedInstructions, instruction],
+  let content: string;
+  try {
+    content = buildBoundedDomainContext({
+      domainName: binding.domainName,
+      domainType: binding.domainType,
+      instructions: agents,
+      decisions,
+      status,
+      maxBytes: options.maxRenderedBytes,
+      measure: (body) => renderedDeliverySourceBytes({ source: "domain", artifactDigest: sha256(body), content: body }),
     });
-    if (!domainBlockFits(candidate, options.maxRenderedBytes)) break;
-    selectedInstructions.push(instruction);
-    content = candidate;
-  }
-  const selectedDecisions: string[] = [];
-  for (const decision of recentDecisions) {
-    const candidate = domainContent({
-      head,
-      decisions: [...selectedDecisions, decision],
-      changelog: changelogSection,
-      instructions: selectedInstructions,
-    });
-    if (!domainBlockFits(candidate, options.maxRenderedBytes)) break;
-    selectedDecisions.push(decision);
-    content = candidate;
+  } catch (error) {
+    if (error instanceof DomainInstructionsBudgetError) {
+      return { source: "domain", status: "omitted", reason: error.code };
+    }
+    throw error;
   }
   const stableFiles = { decisions, status, changelog, agents };
   for (const [name, value] of Object.entries(stableFiles)) {

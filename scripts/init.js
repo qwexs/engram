@@ -1156,14 +1156,18 @@ function copyTemplate(templateName, destPath, replacements = {}) {
   mkdirSync(dirname(dest), { recursive: true });
   let content = readFileSync(templatePath, 'utf-8');
   for (const [key, value] of Object.entries(replacements)) {
-    content = content.replaceAll(`{{${key}}}`, value);
+    content = content.replaceAll(`{{${key}}}`, () => value);
   }
   writeFileSync(dest, content);
   recordCreate('template', destPath);
 }
 
 const today = new Date().toISOString().split('T')[0];
-const replacements = { AGENT_ID: agentId, DATE: today, SESSION_KEY: 'main', NOW: new Date().toISOString() };
+const replacements = {
+  AGENT_ID: agentId, DATE: today, SESSION_KEY: 'main', NOW: new Date().toISOString(),
+  WORKSPACE_SHELL: "'" + WORKSPACE.replaceAll("'", "'\\''") + "'",
+  WORKSPACE_CLI_SHELL: "'" + join(WORKSPACE, "skills/engram/bin/engram").replaceAll("'", "'\\''") + "'",
+};
 
 console.log('\nCopying templates...');
 if (HAS_MEMORY_OBSERVATION_STATE) {
@@ -1263,7 +1267,7 @@ function detectDefaultModel() {
   if (existsSync(snippetPath)) {
     let snippet = readFileSync(snippetPath, 'utf-8');
     for (const [key, value] of Object.entries(replacements)) {
-      snippet = snippet.replaceAll(`{{${key}}}`, value);
+      snippet = snippet.replaceAll(`{{${key}}}`, () => value);
     }
 
     if (existsSync(agentsPath)) {

@@ -22,7 +22,7 @@
 Поиск по необходимости, только через workspace-aware Engram и с явными `-c`:
 
 ```bash
-engram --workspace {{WORKSPACE_SHELL}} qmd query "<запрос>" \
+bun {{WORKSPACE_CLI_SHELL}} --workspace {{WORKSPACE_SHELL}} qmd query "<запрос>" \
   -c domain-{{DOMAIN}} -c topic-memory-{{DOMAIN}}
 ```
 

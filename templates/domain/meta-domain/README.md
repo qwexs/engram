@@ -1,18 +1,16 @@
 # {{DOMAIN}} — Meta-domain
 
-> {{DESCRIPTION}}
+{{DESCRIPTION}}
 
-## Назначение
+- `agents.md` — роль и обязательные ограничения; `decisions.md` — принятые
+  решения; `status.md` — проекция; `changelog.md` — история; `archives/` — архив.
+- В `registry.json → qmdCollections` перечисляются кандидаты на чтение; доступ
+  ограничен effective readable policy. Само добавление имени не даёт права.
+- Поиск — workspace-aware Engram с явным `-c` для каждой разрешённой коллекции.
+- Worker-owned Events/Decisions не дублировать вручную. Без активной binding
+  действует foreground fallback workspace AGENTS; без trusted session — блокер.
+- Группы/топики не получают KG или личные DM. История не промотируется в KG.
+- Проверить route, binding, коллекции/policy, runtime и natural-source E2E;
+  scaffold не доказывает готовность. Не создавать второго coordinator.
 
-Meta-domain — точка входа с вертикальным QMD-доступом к коллекциям нижестоящих уровней.
-Используется когда агент должен искать по нескольким workspace/доменам одновременно.
-
-## Доступ к коллекциям
-
-QMD-коллекции настраиваются в `registry.json` → `qmdCollections`.
-При добавлении новых проектов/доменов нижнего уровня — коллекции автоматически
-пропагируются в этот список через `add-domain.js --propagate-qmd-collections`.
-
-## Привязка
-
-{{BINDING_BLOCK}}
+Создан: {{DATE}}.

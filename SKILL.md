@@ -109,24 +109,29 @@ does not rewrite source projection/plugin/QMD or migrate old jobs. See
 
 ```
 workspace/
-├── life/                         # Knowledge Graph (entities, facts, summaries)
-│   ├── people/{name}/
-│   │   ├── items.json            # Facts array (v2 schema)
-│   │   └── summary.md            # Quick-context (Hot/Warm/Cold tiers)
-│   └── projects/{slug}/
-├── memory/                       # Operational memory
-│   ├── agent-{id}/               # Per-agent session silo (e.g. agent-main)
-│   │   └── {session}/YYYY-MM-DD.md   # Daily notes (main, telegram-…)
-│   ├── domains/                  # Subagent domains
-│   │   ├── registry.json
-│   │   └── {slug}/
-│   ├── heartbeat-state.json      # Phase tracker
-│   └── memory-state/             # Dedup hashes
-├── ops/                          # OLL: observations + tensions
-└── engram.json                   # Workspace config (models, QMD)
+├── MEMORY.md                     # Frozen routing pointer, never a fact store
+├── AGENTS.md                     # Local instructions + managed memory rules
+├── life/
+│   ├── v3/                       # Typed KG after separate authorized rollout
+│   └── people/, projects/, …      # Immutable historical v2 archive
+├── memory/
+│   ├── agent-{id}/{session}/YYYY-MM-DD.md
+│   ├── domains/registry.json
+│   └── domains/{slug}/
+│       ├── agents.md             # Concise role/workflow/boundaries
+│       ├── decisions.md          # Accepted decisions, ownership-aware
+│       ├── status.md             # Current projection, ownership-aware
+│       ├── changelog.md          # History, not a mandatory instruction source
+│       └── archives/
+├── memory-state/                 # Runtime ownership, OLL and rollout state
+├── ops/                          # Operational reports and selective observations
+└── engram.json                   # Workspace identity, models and QMD policy
 ```
 
-Three-layer storage: **Daily Notes** (ephemeral, rotated) → **Knowledge Graph** (durable facts, tiered retrieval) → **QMD** (hybrid search: BM25 + embeddings + rerank).
+Storage has separate owners: operational daily/domain notes and typed KG assertions.
+QMD indexes permitted projections; it does not authorize promotion between stores.
+Fresh init provisions the foundation, not Worker/KG activation or fleet enrollment.
+See [the fresh-install structure contract](references/setup.md#fresh-install-and-new-project-structure).
 
 For full architecture: [references/architecture.md](references/architecture.md)
 
@@ -138,11 +143,13 @@ For full architecture: [references/architecture.md](references/architecture.md)
 
 | Session Type | Memory Scope | KG Access | Daily Notes |
 |---|---|---|---|
-| Main (direct chat) | Full KG + all collections | ✅ Write | ✅ |
+| Authorized direct chat | Own KG + explicitly readable collections | Typed ingress only | Ownership-aware |
 | Group (topic) | Domain context only | ❌ | ✅ (own session) |
 | Subagent (cleanup:delete) | Domain only | ❌ | ❌ (uses changelog) |
 
-- **NEVER** cross-reference one project's memory from another project's session.
+- **NEVER** cross-reference project memory outside explicitly authorized scope
+  and effective readable policy. Meta-domain vertical access is the intersection
+  of its configured collections and that policy, not universal access.
 - Group chats **CANNOT** see `MEMORY.md` or `life/` — only main session has full KG access.
 - **Always** specify `-c <collection>` in QMD queries — never query without a collection flag.
 
@@ -172,11 +179,13 @@ extend the registry separately. Never recreate or bypass the typed writer.
 - Write via `daily-note-append.js` — never edit daily notes directly
 - `--workspace`, when supplied, must be an absolute workspace path.
 - `--session` must be a stable canonical contour (`main`, `telegram-direct-…`, `telegram-group-…`, or a full canonical agent key). Never pass a runtime/turn UUID; the writer rejects bare UUID session segments.
-- Record as you go, not at session end
+- These writer examples apply only to foreground-owned sections. With active
+  observer ownership, do not duplicate Worker Events/Decisions or wait for Worker.
+- Record high-signal foreground-owned results as needed, not after every reply.
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --session main --section events --text "Fixed 44 semantic duplicates in KG"
+  --workspace /absolute/workspace --session main --section events --text "Fixed 44 semantic duplicates in KG"
 ```
 
 For an explicitly high-signal event (a decision, material fix, or delivered
@@ -185,7 +194,7 @@ daily-note entry:
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --session main --section events --text "Fixed stale heartbeat lock" \
+  --workspace /absolute/workspace --session main --section events --text "Fixed stale heartbeat lock" \
   --retrieval-id heartbeat-lock-repair \
   --retrieval-title "Heartbeat lock repair"
 ```
@@ -196,12 +205,16 @@ generate cards automatically, backfill ordinary notes, or add a cron for them.
 
 ### Knowledge Graph
 
-- **Tiered retrieval**: `summary.md` first (quick context), `items.json` on demand (full facts)
-- **Entity creation**: when 2+ facts reference same entity, create KG entity
-- **No-Deletion Rule**: facts are NEVER deleted. Set `status: "superseded"` and link via `supersededBy`.
-- Fact Schema: [references/fact-schema.md](references/fact-schema.md)
-- Topic/project sessions remain domain-only. Automatic heartbeat promotion to
-  `life/` is retired and cannot be restored with configuration.
+- Current durable assertions live in `life/v3/` after a separate typed rollout.
+  Read the generated current projection within the authorized direct scope.
+- Canonical assertions, historical v2 `items.json` and v2 summaries are immutable;
+  never hand-create entities/facts or edit counters/summaries to bypass admission.
+- Corrections and supersession use `engram_memory_save` / `engram_memory_retract`.
+  Unregistered intent stays in daily/domain storage according to ownership.
+- Topic/project sessions remain domain-only. Automatic heartbeat/session/domain
+  promotion to `life/` is retired and cannot be restored with configuration.
+- Historical schema reference (not a current write recipe):
+  [references/fact-schema.md](references/fact-schema.md).
 
 ### Memory Decay
 
@@ -237,10 +250,13 @@ QMD = hybrid search engine (BM25 + embeddings + rerank). Two providers: local (V
 
 **Commands:**
 ```bash
-qmd search "query" -c <collection>              # BM25, <1s
-qmd query "query" -c <collection>                # Hybrid (embeddings + rerank), ~3s
-qmd query "query" -c <coll1> -c <coll2>          # Multi-collection
+bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace qmd search "query" -c <allowed-collection>
+bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace qmd query "query" -c <allowed-collection>
+bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace qmd query "query" -c <coll1> -c <coll2>
 ```
+
+Do not run raw QMD or bypass the configured adapter/index. Cloud-backed calls
+with protected credentials use managed Gateway exec as described above.
 
 For QMD installation: [references/qmd-setup.md](references/qmd-setup.md)
 
@@ -316,7 +332,7 @@ Level 2: Compaction memoryFlush     — safety net before context compression
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --session main --section events --text "Fixed 44 semantic duplicates in KG"
+  --workspace /absolute/workspace --session main --section events --text "Fixed 44 semantic duplicates in KG"
 ```
 
 ### Rules
@@ -331,6 +347,8 @@ bun skills/engram/scripts/daily-note-append.js \
 Для legacy workspace heartbeat остаётся 10-фазным оркестратором. После PR 2
 cutover чистая установка оставляет в heartbeat только не-OLL обслуживание;
 weekly synthesis и OLL ownership переходят единому nightly coordinator.
+При observer-owned binding Events/Decisions пишет Memory Worker: legacy
+heartbeat-фазы не дают разрешения на второй writer и не включаются автоматически.
 
 | Phase | Kind | Назначение |
 |-------|------|-----------|
@@ -340,7 +358,7 @@ weekly synthesis и OLL ownership переходят единому nightly coor
 | 1.5 | inline | Stub Summary |
 | 2 | legacy-only subagent | Synthesis: hb-synthesis (Mon only) |
 | 3 | subagent | Domains Status: hb-domains |
-| 3.5 | subagent | Domains Write: hb-domains-write (primary durable path for topics) |
+| 3.5 | subagent | Domains Write: hb-domains-write (legacy domain writer; never compete with observer ownership) |
 | 4 | inline | Maintenance: validate, qmd update/embed |
 | 5 | legacy-only inline | OLL Check: rethink triggers |
 | 5.5 | legacy-only inline | OLL Spawn Queue |
@@ -408,13 +426,14 @@ Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 1. **One domain = one active subagent** at any given time
 2. `decisions.md` — read-only for subagents; changes via PROPOSAL in changelog
 3. Subagent does NOT write to daily notes or `life/`
-4. QMD: one `domains` collection for all domains
+4. QMD: only permitted domain/exact-session collections through the workspace-aware CLI
 5. **Always use a spawn template** — don't write prompts manually
 
 ### Domain Structure
 
 ```
 memory/domains/{domain}/
+├── agents.md       # Concise mandatory role/workflow/boundaries
 ├── decisions.md    # Rules (read-only for subagent)
 ├── workflow.md     # HOW the domain works (optional)
 ├── status.md       # Current state (written by subagent)

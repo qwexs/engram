@@ -10,6 +10,7 @@ import { join, resolve, dirname, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addQmdCollection } from './_lib/qmd-provision.js';
 import { ensureTopicDomainRuntime, hasActiveTopicMemoryWorker } from '../src/topic-domain-runtime.ts';
+import { buildDomainPayload } from '../hooks/_lib/domain-inject.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -373,6 +374,62 @@ if (await Bun.file(join(domainDir, 'README.md')).exists()) {
   process.exit(1);
 }
 
+// Preflight registry and uniqueness before scaffold writes
+const registryPath = join(domainsDir, 'registry.json');
+let registry = { domains: {} };
+try {
+  const registryFile = Bun.file(registryPath);
+  if (await registryFile.exists()) {
+    registry = JSON.parse(await registryFile.text());
+  }
+} catch (error) {
+  console.error(`❌ Invalid domain registry: ${error.message}`);
+  process.exit(1);
+}
+
+// Only an empty legacy placeholder can be normalized without losing entries.
+if (!registry || typeof registry !== 'object' || Array.isArray(registry)
+  || (registry.domains !== undefined &&
+    (!registry.domains || typeof registry.domains !== 'object'
+      || (Array.isArray(registry.domains) && registry.domains.length !== 0)))) {
+  console.error('❌ Invalid domain registry shape; existing data preserved.');
+  process.exit(1);
+}
+if (registry.domains === undefined || Array.isArray(registry.domains)) {
+  registry.domains = {};
+}
+
+// Проверка дублей topic-привязки: один топик = один домен
+if (topicBinding) {
+  for (const [name, entry] of Object.entries(registry.domains || {})) {
+    if (entry?.topic
+      && String(entry.topic.chatId).replace(/^-/, '') === String(topicBinding.chatId).replace(/^-/, '')
+      && String(entry.topic.topicId) === String(topicBinding.topicId)) {
+      console.error(`❌ Топик ${topicBinding.chatId}:${topicBinding.topicId} уже привязан к домену "${name}"`);
+      process.exit(1);
+    }
+  }
+}
+// Проверка дублей peer-привязки: один DM = один домен
+if (peerBinding) {
+  for (const [name, entry] of Object.entries(registry.domains || {})) {
+    if (entry?.peer && String(entry.peer.chatId).replace(/^-/, '') === String(peerBinding.chatId).replace(/^-/, '')) {
+      console.error(`❌ DM ${peerBinding.chatId} уже привязан к домену "${name}"`);
+      process.exit(1);
+    }
+  }
+}
+// Проверка дублей group-привязки: одна группа = один домен
+if (groupBinding) {
+  for (const [name, entry] of Object.entries(registry.domains || {})) {
+    if (entry?.group && String(entry.group.chatId).replace(/^-/, '') === String(groupBinding.chatId).replace(/^-/, '')) {
+      console.error(`❌ Группа ${groupBinding.chatId} уже привязан к домену "${name}"`);
+      process.exit(1);
+    }
+  }
+}
+
+
 // Предупреждение при >20 доменах
 try {
   const existing = readdirSync(domainsDir, { withFileTypes: true })
@@ -382,29 +439,20 @@ try {
   }
 } catch { /* директории ещё нет */ }
 
-// Создание директории
-mkdirSync(join(domainDir, 'archives'), { recursive: true });
-console.log(`📁 Создан: memory/domains/${domain}/`);
-
 // Копирование шаблонов с подстановками
 const today = new Date().toISOString().split('T')[0];
 // Session key для topic-thread/peer-direct/group-direct/meta-domain:
 // topic-thread:  telegram-group--{absChatId}-topic-{topicId}
-// peer-direct:   telegram-direct--{chatId}
+// peer-direct:   telegram-direct-{chatId}
 // group-direct:  telegram-group--{absChatId}
 // meta-domain:   inherits from binding (topic/peer/group), or '' if no binding
 const sessionKey = topicBinding
   ? `telegram-group--${topicBinding.chatId.replace(/^-/, '')}-topic-${topicBinding.topicId}`
   : peerBinding
-    ? `telegram-direct--${peerBinding.chatId}`
+    ? `telegram-direct-${peerBinding.chatId}`
     : groupBinding
       ? `telegram-group--${groupBinding.chatId.replace(/^-/, '')}`
       : '';
-const kgEntityPath = kgEntity || '';
-const kgEntityDisplay = kgEntity
-  ? `\`${kgEntity}\` (QMD collection: \`life-projects-${domain}\`, FS: \`life/${kgEntity}/\`)`
-  : 'не задан (домен без KG entity)';
-
 // Workspace context: read from engram.json if available, else use placeholders.
 // Эти substitutions делают agents.md template generic в public repo, а deployed
 // копии получают workspace-specific values при backfill/add-domain.
@@ -421,45 +469,26 @@ const agentIdRaw = engramConfig.agent || engramConfig.agentId || process.env.ENG
 const agentId = agentIdRaw.replace(/^agent-/, '');
 const workspaceName = engramConfig.workspace?.name || process.env.ENGRAM_WORKSPACE_NAME || basename(WORKSPACE);
 const operator = engramConfig.operator || process.env.ENGRAM_OPERATOR || 'Operator (см. workspace AGENTS.md)';
-const qmdIndex = engramConfig.qmd?.index || process.env.ENGRAM_QMD_INDEX || 'default';
-const workspaceKgCollection = engramConfig.qmd?.workspaceKgCollection || process.env.ENGRAM_WORKSPACE_KG_COLLECTION || 'life';
-
-// Conditional KG blocks for agents.md — never leave empty life// paths when kgEntity is absent.
-const kgEntityBlock = kgEntity
-  ? [
-      `- **Свой KG entity** (${kgEntityDisplay}):`,
-      '  ```bash',
-      `  qmd --index ${qmdIndex} query "<topic>" -c life-projects-${domain}`,
-      '  ```',
-      `  Или прямым \`read\`: \`life/${kgEntityPath}/summary.md\` и \`life/${kgEntityPath}/items.json\` (через \`read\`, не писать).`,
-    ].join('\n')
-  : '- **KG entity не задан** — QMD для KG не использовать; не читать `life/` без явного cross-KG запроса.';
-const kgEntityReadRule = kgEntity
-  ? `- ✅ \`life/${kgEntityPath}/*\` (${kgEntityDisplay}, read-only).`
-  : '- ⚠️ `life/` — только при явном cross-KG запросе Operator.';
-
 const replacements = {
   DOMAIN: domain,
   DESCRIPTION: description,
   DATE: today,
   WORKSPACE: workspaceName,
   WORKSPACE_SHELL: "'" + WORKSPACE.replaceAll("'", "'\\''") + "'",
+  WORKSPACE_CLI_SHELL: "'" + join(WORKSPACE, "skills/engram/bin/engram").replaceAll("'", "'\\''") + "'",
   OPERATOR: operator,
-  QMD_INDEX: qmdIndex,
   AGENT_ID: agentId,
-  WORKSPACE_KG_COLLECTION: workspaceKgCollection,
-  KG_ENTITY_BLOCK: kgEntityBlock,
-  KG_ENTITY_READ_RULE: kgEntityReadRule,
-  ...(topicBinding ? { CHAT_ID: topicBinding.chatId, TOPIC_ID: topicBinding.topicId, SESSION_KEY: sessionKey } : {}),
-  ...(kgEntity ? { KG_ENTITY_PATH: kgEntityPath, KG_ENTITY_DISPLAY: kgEntityDisplay } : {}),
+  SESSION_KEY: sessionKey || 'unbound — trusted session required before capture',
+  ...(topicBinding ? { CHAT_ID: topicBinding.chatId, TOPIC_ID: topicBinding.topicId } : {}),
 };
 
 // Приоритет у type-specific папки, фолбэк на defaults
-const TYPE_TEMPLATES = join(SKILL_DIR, 'templates', 'domain', domainType);
+const chatFallback = ['peer-direct', 'group-direct'].includes(domainType);
+const TYPE_TEMPLATES = join(SKILL_DIR, 'templates', 'domain', chatFallback ? 'topic-thread' : domainType);
 const hasTypeTemplates = await Bun.file(join(TYPE_TEMPLATES, 'decisions.md')).exists();
 const baseDir = hasTypeTemplates ? TYPE_TEMPLATES : TEMPLATES;
 if (hasTypeTemplates) {
-  console.log(`  📂 Шаблоны: templates/domain/${domainType}/`);
+  console.log(`  📂 Шаблоны: templates/domain/${chatFallback ? 'topic-thread (shared chat files)' : domainType}/`);
 }
 
 const templates = ['decisions.md', 'status.md', 'changelog.md', 'README.md'];
@@ -474,8 +503,11 @@ if (domainType === 'topic-thread' || domainType === 'peer-direct' || domainType 
   templates.push('agents.md');
 }
 
+// Render/preflight all files before creating the directory or registry entry.
+// Chat rules must fit the actual delivery wrapper, not just a character count.
+const rendered = new Map();
 for (const tmpl of templates) {
-  const src = join(baseDir, tmpl);
+  const src = join(chatFallback && tmpl === 'agents.md' ? TEMPLATES : baseDir, tmpl);
   const srcFile = Bun.file(src);
   if (!await srcFile.exists()) {
     console.error(`❌ Шаблон не найден: ${src}`);
@@ -483,8 +515,27 @@ for (const tmpl of templates) {
   }
   let content = await srcFile.text();
   for (const [key, value] of Object.entries(replacements)) {
-    content = content.replaceAll(`{{${key}}}`, value);
+    content = content.replaceAll(`{{${key}}}`, () => value);
   }
+  rendered.set(tmpl, content);
+}
+if (rendered.has('agents.md')) {
+  const sessionKind = topicBinding ? 'topic-thread' : peerBinding ? 'peer-direct' : 'group-direct';
+  try {
+    buildDomainPayload({
+      domainName: domain, domainEntry: { type: domainType, kgEntity }, sessionKind,
+      sessionLocation: topicBinding ? `${topicBinding.chatId}:${topicBinding.topicId}` : peerBinding?.chatId || groupBinding?.chatId || 'unbound',
+      contentHash: '00000000', agents: { body: rendered.get('agents.md'), source: 'file' },
+      files: Object.fromEntries(['agents', 'decisions', 'status', 'changelog'].map(name => [`${name}Path`, join(domainDir, `${name}.md`)])),
+    });
+  } catch (error) {
+    console.error(`❌ Instructions preflight failed: ${error.message}`);
+    process.exit(1);
+  }
+}
+mkdirSync(join(domainDir, 'archives'), { recursive: true });
+console.log(`📁 Создан: memory/domains/${domain}/`);
+for (const [tmpl, content] of rendered) {
   await Bun.write(join(domainDir, tmpl), content);
   console.log(`  ✅ ${tmpl}`);
 }
@@ -498,7 +549,7 @@ if ((domainType === 'topic-thread' || domainType === 'peer-direct' || domainType
     const sessionChatId = topicBinding.chatId.startsWith('-') ? topicBinding.chatId.slice(1) : topicBinding.chatId;
     bindingBlock = `\n## Привязка к топику\n\n- **Chat ID**: \`${topicBinding.chatId}\`\n- **Topic ID**: \`${topicBinding.topicId}\`\n- **Session**: \`telegram-group--${sessionChatId}-topic-${topicBinding.topicId}\`\n`;
   } else if (peerBinding) {
-    bindingBlock = `\n## Привязка к DM-чату\n\n- **User ID**: \`${peerBinding.chatId}\`\n- **Session**: \`telegram-direct--${peerBinding.chatId}\`\n`;
+    bindingBlock = `\n## Привязка к DM-чату\n\n- **User ID**: \`${peerBinding.chatId}\`\n- **Session**: \`telegram-direct-${peerBinding.chatId}\`\n`;
   } else if (groupBinding) {
     const sessionChatId = groupBinding.chatId.startsWith('-') ? groupBinding.chatId.slice(1) : groupBinding.chatId;
     bindingBlock = `\n## Привязка к группе\n\n- **Chat ID**: \`${groupBinding.chatId}\`\n- **Session**: \`telegram-group--${sessionChatId}\`\n`;
@@ -528,53 +579,6 @@ if ((domainType === 'topic-thread' || domainType === 'peer-direct' || domainType
     }
   } else {
     console.log(`  ℹ️  status.md: empty template (нет prior daily notes в ${sessionDir})`);
-  }
-}
-
-// Запись в registry.json
-const registryPath = join(domainsDir, 'registry.json');
-let registry = { domains: {} };
-try {
-  const registryFile = Bun.file(registryPath);
-  if (await registryFile.exists()) {
-    registry = JSON.parse(await registryFile.text());
-  }
-} catch { /* файла нет или невалидный JSON — создадим новый */ }
-
-// Нормализация: domains всегда должен быть объектом, не массивом.
-// Старые placeholder-файлы могут иметь {"domains": []}; в массив нельзя
-// положить именованный ключ — JSON.stringify молча отбросит.
-if (Array.isArray(registry.domains)) {
-  registry.domains = {};
-} else if (typeof registry.domains !== 'object' || registry.domains === null) {
-  registry.domains = {};
-}
-
-// Проверка дублей topic-привязки: один топик = один домен
-if (topicBinding) {
-  for (const [name, entry] of Object.entries(registry.domains || {})) {
-    if (entry.topic && entry.topic.chatId === topicBinding.chatId && entry.topic.topicId === topicBinding.topicId) {
-      console.error(`❌ Топик ${topicBinding.chatId}:${topicBinding.topicId} уже привязан к домену "${name}"`);
-      process.exit(1);
-    }
-  }
-}
-// Проверка дублей peer-привязки: один DM = один домен
-if (peerBinding) {
-  for (const [name, entry] of Object.entries(registry.domains || {})) {
-    if (entry.peer && String(entry.peer.chatId).replace(/^-/, '') === String(peerBinding.chatId).replace(/^-/, '')) {
-      console.error(`❌ DM ${peerBinding.chatId} уже привязан к домену "${name}"`);
-      process.exit(1);
-    }
-  }
-}
-// Проверка дублей group-привязки: одна группа = один домен
-if (groupBinding) {
-  for (const [name, entry] of Object.entries(registry.domains || {})) {
-    if (entry.group && String(entry.group.chatId).replace(/^-/, '') === String(groupBinding.chatId).replace(/^-/, '')) {
-      console.error(`❌ Группа ${groupBinding.chatId} уже привязан к домену "${name}"`);
-      process.exit(1);
-    }
   }
 }
 
@@ -710,28 +714,16 @@ console.log(`
    Тип:          ${domainType}${kgEntity ? `\n   KG Entity:    ${kgEntity}` : ''}${topicBinding ? `\n   Топик:        ${topicBinding.chatId}:${topicBinding.topicId}` : ''}${peerBinding ? `\n   DM:           ${peerBinding.chatId}` : ''}${groupBinding ? `\n   Группа:       ${groupBinding.chatId}` : ''}
    Описание:     ${description}
    Путь:         memory/domains/${domain}/
-   QMD:          ${topicRuntime ? topicRuntime.collections.join(', ') : 'qmd query "запрос" -c domains'}
+   QMD:          ${topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
 
 Использование:
-${domainType === 'topic-thread'
-  ? `  1. Решения и pinned-факты → decisions.md (агент обновляет по «решили X» в чате)
-  2. Текущее состояние разговора → status.md (обновляется агентом при завершении тематического блока)
-  3. Лог значимых обменов → changelog.md
-  4. Операционные правила топик-агента → agents.md (auto-inject в daily note, ручной override)
-  5. Хук engram-topic-domain-load автоматически подгружает контекст в daily note при заходе в топик
-  6. Heartbeat: liveness, changelog rotation, KG extraction`
-  : (domainType === 'peer-direct' || domainType === 'group-direct')
-    ? `  1. Решения и pinned-факты → decisions.md (агент обновляет по «решили X» в чате)
-  2. Текущее состояние → status.md (обновляется агентом при завершении блока)
-  3. Лог значимых событий → changelog.md
-  4. Операционные правила → agents.md (auto-inject через system-event, ручной override)
-  5. Хук engram-peer-domain-load автоматически подгружает контекст при каждом новом сообщении`
-  : domainType === 'meta-domain'
-    ? `  1. qmdCollections настраиваются в registry.json (или через --qmd-collections)
-  2. При добавлении новых доменов — коллекции авто-пропагируются в этот meta-domain
-  3. Решения → decisions.md, текущее состояние → status.md
-  4. Кросс-доменный поиск: qmd query "запрос" -c <coll1> -c <coll2> ...
-  5. Heartbeat: liveness, статус-агрегация по нижестоящим доменам`
+${['topic-thread', 'peer-direct', 'group-direct', 'meta-domain'].includes(domainType)
+  ? `  1. agents.md — краткие роль/процесс/границы, полная доставка при bootstrap.
+  2. Events/Decisions: ownership из workspace AGENTS; не дублировать Worker.
+  3. Без активной binding — foreground fallback; без trusted session — блокер.
+  4. Поиск только через workspace-aware Engram CLI с явными разрешёнными -c.
+  5. Scaffold не равен готовности: проверить routes, exact binding, QMD и runtime.
+  6. Natural-source E2E отдельно; не включать legacy heartbeat и KG extraction.`
   : `  1. Настрой правила в decisions.md
   2. Запусти субагент с промптом из templates/spawn-prompt.md
   3. Субагент обновит status.md и changelog.md`}

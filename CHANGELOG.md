@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **fix(setup): give fresh installations and new chat domains current memory structure/rules.**
+  Replace stale manual-capture, raw-QMD and v2 extraction/counter recipes in
+  fresh workspace templates with ownership-aware capture, typed KG boundaries,
+  scoped CLI retrieval and explicit provisioning/read-back gates. Complete DM/
+  group domain scaffolding and bound meta-domain permissions, update chat
+  sidecars/output, and reject oversized rendered instructions before scaffold
+  writes. Test both init modes, every chat binding, both delivery paths and
+  reinstall preservation; do not migrate existing deployments or activate jobs.
+
 - **fix(context): preserve complete domain instructions inside a bounded capsule.**
   Share one read-only builder between the context-delivery adapter and legacy
   topic/peer loaders. Reserve the full ruleset before optional whole decisions

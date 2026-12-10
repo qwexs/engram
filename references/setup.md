@@ -1,5 +1,48 @@
 # Engram Setup Guide
 
+## Fresh-install and new-project structure
+
+Use the same canonical Engram checkout/templates for both a new OpenClaw
+deployment and a new project workspace. Do not copy another client's rules,
+private history, model settings or credentials to obtain the structure.
+
+```bash
+# New OpenClaw deployment: preview, then run the reviewed full init plan.
+bun skills/engram/scripts/init.js --workspace /absolute/workspace --agent-id main --dry-run
+# Additional project: local foundation only; no shared hooks/config/restart/cron.
+bun skills/engram/scripts/init.js --workspace /absolute/project --agent-id project --workspace-only
+```
+
+Both modes produce compact, ownership-aware `AGENTS.md`, frozen `MEMORY.md`,
+session-isolated `memory/`, domain registry, workspace config and OLL state.
+`life/README.md` and `life/index.md` describe typed KG v3 and the immutable v2
+archive, not historical write/extraction recipes. KG ingress, actor admission
+and Worker activation are separate rollouts; init never forges their state.
+
+For new chat domains, `add-domain.js` produces `agents.md`, `decisions.md`,
+`status.md`, `changelog.md`, `README.md` and `archives/`. Topic, DM, group and
+meta-domain rules share the current capture/search/isolation contract. Rendered
+mandatory instructions are preflighted against the real legacy UTF-8 delivery
+wrapper before filesystem/registry/QMD scaffold writes; oversized instructions
+fail with `DOMAIN_INSTRUCTIONS_TOO_LARGE`, not silent truncation. Deployments
+with a stricter context-owner source cap must verify that cap as well.
+
+Keep role, obligatory workflow and permissions in `agents.md`; growing history
+belongs in the separate decision/status files. Both delivery paths reserve the
+whole ruleset before optional history. Use `--pending` only for intentional
+pre-rollout preparation, never as proof of a functioning topic.
+
+Project readiness still requires explicit host routes, unique domain/session
+roots, exact QMD registration/readable policy and binding to the existing
+Worker, followed by runtime read-back and natural source → daily/domain effect
+→ index generation → positive scoped search plus negative access checks.
+Join the existing QMD/Worker/nightly coordinators; do not create duplicates or
+re-enable retired heartbeat jobs. Init/full scaffold is not this E2E proof.
+
+Re-running init preserves local managed rules, frozen pointers, projection and
+activation bytes even with `--force`. Template improvements affect new files;
+existing project rules require a separately authorized reviewed migration.
+
 ## Prerequisites
 - OpenClaw installed and running
 - QMD installed (`bun skills/engram/scripts/install-qmd.js`)

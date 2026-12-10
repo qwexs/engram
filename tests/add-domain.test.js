@@ -2,6 +2,10 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { buildDomainPayload } from "../hooks/_lib/domain-inject.ts";
+import { resolveDomainContextSource } from "../src/context-delivery/source-adapters.ts";
+import { parseCanonicalSessionKey, renderedDeliverySourceBytes } from "../src/context-delivery/contracts.ts";
+import { splitCanonicalSessionKey } from "../src/session-key.ts";
 
 const ENGRAM_DIR = join(import.meta.dir, "..");
 const ADD_DOMAIN = join(ENGRAM_DIR, "scripts", "add-domain.js");
@@ -50,6 +54,106 @@ function readRegistry() {
   return JSON.parse(readFileSync(registryPath, "utf-8"));
 }
 
+describe("fresh chat-domain structure and instruction delivery", () => {
+  const cases = [
+    ["topic-thread", ["--topic", "-1009999999:46", "--pending"], "telegram:group:-1009999999:topic:46", "telegram-group--1009999999-topic-46"],
+    ["peer-direct", ["--peer", "100000001"], "telegram:direct:100000001", "telegram-direct-100000001"],
+    ["group-direct", ["--group", "-1009999999"], "telegram:group:-1009999999", "telegram-group--1009999999"],
+    ["meta-domain", ["--topic", "-1009999999:46"], "telegram:group:-1009999999:topic:46", "telegram-group--1009999999-topic-46"],
+    ["meta-domain", ["--peer", "100000001"], "telegram:direct:100000001", "telegram-direct-100000001"],
+  ];
+  for (const [type, args, suffix, session] of cases) {
+    test(`${type} ${suffix}: complete current rules through both loaders, including long UTF-8 role`, () => {
+      const description = "Профильная роль $& $` $': визуальные правила и ограничения. ".repeat(12);
+      const result = runAddDomain(["--domain", "fresh-chat", "--type", type, ...args, "--description", description]);
+      expect(result.exitCode).toBe(0);
+      const dir = join(workspace, "memory/domains/fresh-chat");
+      const files = Object.fromEntries(["agents", "decisions", "status", "changelog"].map(name => [`${name}Path`, join(dir, `${name}.md`)]));
+      const instructions = readFileSync(files.agentsPath, "utf8");
+      for (const name of ["agents.md", "decisions.md", "status.md", "changelog.md", "README.md", "archives"]) {
+        expect(existsSync(join(dir, name))).toBe(true);
+        if (name.endsWith(".md")) expect(readFileSync(join(dir, name), "utf8")).not.toContain("{{");
+      }
+      expect(instructions).toContain(session);
+      expect(splitCanonicalSessionKey(`agent:main:${suffix}`).sessionKey).toBe(session);
+      expect(instructions).toContain(description);
+      expect(instructions).toContain("Worker");
+      expect(instructions).toContain("foreground fallback");
+      expect(instructions).toContain("--workspace");
+      expect(instructions).not.toContain("life//");
+      expect(result.stdout).not.toContain("auto-inject в daily note");
+      // Pending blocks production use. Clear ONLY the fixture's pending flag to
+      // inspect the exact generated instructions through the modern resolver.
+      const registry = readRegistry();
+      delete registry.domains["fresh-chat"].pending;
+      require("node:fs").writeFileSync(join(workspace, "memory/domains/registry.json"), JSON.stringify(registry));
+      const modern = resolveDomainContextSource({ workspace, workspaceId: "main",
+        scope: parseCanonicalSessionKey(`agent:main:${suffix}`), maxRenderedBytes: 12 * 1024 });
+      expect(modern.status).toBe("selected");
+      expect(modern.block.content).toContain(instructions.trim());
+      expect(renderedDeliverySourceBytes(modern.block)).toBeLessThanOrEqual(12 * 1024);
+      const sessionKind = suffix.includes(":topic:") ? "topic-thread" : suffix.includes(":direct:") ? "peer-direct" : "group-direct";
+      const legacy = buildDomainPayload({ domainName: "fresh-chat", domainEntry: registry.domains["fresh-chat"],
+        sessionKind, sessionLocation: sessionKind === "topic-thread" ? "-1009999999:46" : sessionKind === "peer-direct" ? "100000001" : "-1009999999",
+        contentHash: "00000000", agents: { body: instructions, source: "file" }, files });
+      expect(legacy).toContain(instructions.trim());
+      expect(Buffer.byteLength(legacy)).toBeLessThanOrEqual(12 * 1024);
+    });
+  }
+  test("oversized UTF-8 rules fail before scaffold, registry or QMD registration", () => {
+    const result = runAddDomain(["--domain", "oversized", "--type", "topic-thread", "--topic", "-1009999999:46", "--pending", "--description", "Я".repeat(8000)]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("DOMAIN_INSTRUCTIONS_TOO_LARGE");
+    expect(existsSync(join(workspace, "memory/domains/oversized"))).toBe(false);
+    expect(existsSync(join(workspace, "memory/domains/registry.json"))).toBe(false);
+    expect(result.stdout).not.toContain("QMD collection registered");
+  });
+  for (const [type, args] of [["peer-direct", ["--peer", "100000001"]], ["group-direct", ["--group", "-1009999999"]], ["meta-domain", ["--topic", "-1009999999:46"]]]) {
+    test(`${type}: duplicate binding leaves no orphan scaffold or registry change`, () => {
+      expect(runAddDomain(["--domain", "first", "--type", type, ...args]).exitCode).toBe(0);
+      const path = join(workspace, "memory/domains/registry.json");
+      const before = readFileSync(path, "utf8");
+      const result = runAddDomain(["--domain", "duplicate", "--type", type, ...args]);
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(join(workspace, "memory/domains/duplicate"))).toBe(false);
+      expect(readFileSync(path, "utf8")).toBe(before);
+    });
+  }
+  test("corrupt registry fails before writing files and is not reset to an empty registry", () => {
+    const path = join(workspace, "memory/domains/registry.json");
+    require("node:fs").writeFileSync(path, "{corrupt registry");
+    const result = runAddDomain(["--domain", "new-chat", "--type", "peer-direct", "--peer", "100000001"]);
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(join(workspace, "memory/domains/new-chat"))).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("{corrupt registry");
+  });
+  for (const domains of [[{ existing: "must not be lost" }], "invalid", null]) {
+    test(`invalid registry domains=${JSON.stringify(domains)} is preserved without scaffold writes`, () => {
+      const path = join(workspace, "memory/domains/registry.json");
+      const before = JSON.stringify({ domains });
+      require("node:fs").writeFileSync(path, before);
+      const result = runAddDomain(["--domain", "new-chat", "--type", "peer-direct", "--peer", "100000001"]);
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(join(workspace, "memory/domains/new-chat"))).toBe(false);
+      expect(readFileSync(path, "utf8")).toBe(before);
+    });
+  }
+  test("empty legacy domains array remains compatible", () => {
+    require("node:fs").writeFileSync(join(workspace, "memory/domains/registry.json"), '{"domains":[]}');
+    expect(runAddDomain(["--domain", "new-chat", "--type", "peer-direct", "--peer", "100000001"]).exitCode).toBe(0);
+    expect(readRegistry().domains["new-chat"].peer.chatId).toBe("100000001");
+  });
+  test("topic binding uniqueness normalizes signed and numeric identities before writes", () => {
+    const path = join(workspace, "memory/domains/registry.json");
+    const before = JSON.stringify({ domains: { first: { type: "meta-domain", topic: { chatId: -1009999999, topicId: 46 } } } });
+    require("node:fs").writeFileSync(path, before);
+    const result = runAddDomain(["--domain", "duplicate", "--type", "meta-domain", "--topic", "1009999999:46"]);
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(join(workspace, "memory/domains/duplicate"))).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+});
+
 describe("add-domain.js — ISS-9 A7 cadenceAdaptive default", () => {
   test("explicit absolute workspace is honored from an unrelated cwd; relative targets fail before writes", () => {
     const foreign = mkdtempSync(join(tmpdir(), "engram-unrelated-caller-"));
@@ -65,11 +169,11 @@ describe("add-domain.js — ISS-9 A7 cadenceAdaptive default", () => {
     } finally { rmSync(foreign,{recursive:true,force:true}); }
   });
   test("topic instructions use exact collections, explicit workspace and ownership-aware capture", () => {
-    const result = runAddDomain(["--domain", "current-rules", "--type", "topic-thread", "--topic", "-1009999999:46", "--pending", "--description", "Topic role"]);
+    const result = runAddDomain(["--domain", "current-rules", "--type", "topic-thread", "--topic", "-1009999999:46", "--pending", "--description", "Topic role $& literal"]);
     expect(result.exitCode).toBe(0);
     const path = join(workspace, "memory/domains/current-rules/agents.md");
     const text = readFileSync(path, "utf8");
-    expect(text).toContain(`engram --workspace '${workspace}' qmd query`);
+    expect(text).toContain(`bun '${workspace}/skills/engram/bin/engram' --workspace '${workspace}' qmd query`);
     expect(text).toContain("-c domain-current-rules -c topic-memory-current-rules");
     expect(text).toContain(`--workspace '${workspace}' --session telegram-group--1009999999-topic-46`);
     expect(text).toContain("observer-owned exact binding");
@@ -94,10 +198,10 @@ describe("add-domain.js — ISS-9 A7 cadenceAdaptive default", () => {
 
   test("topic command workspace quoting survives spaces, apostrophes and shell expansion characters", () => {
     rmSync(workspace, {recursive: true, force: true});
-    workspace = mkdtempSync(join(tmpdir(), "engram path's $literal-"));
+    workspace = mkdtempSync(join(tmpdir(), "engram path's $&literal-"));
     expect(runAddDomain(["--domain", "quoted", "--type", "topic-thread", "--topic", "-1009999999:47", "--pending"]).exitCode).toBe(0);
     const text = readFileSync(join(workspace, "memory/domains/quoted/agents.md"), "utf8");
-    const command = text.match(/^engram --workspace (.+) qmd query/m)[1];
+    const command = text.match(/^bun .+ --workspace (.+) qmd query/m)[1];
     const proc = Bun.spawnSync(["sh", "-c", `printf '%s' ${command}`], {stdout: "pipe", stderr: "pipe"});
     expect(proc.exitCode).toBe(0);
     expect(proc.stdout.toString()).toBe(workspace);

@@ -76,6 +76,51 @@ describe("init.js — fresh install happy path", () => {
     }
   });
 
+  for (const mode of [[], ["--workspace-only"]]) {
+    test(`fresh ${mode.length ? "project" : "full install"} generates current ownership and scoped instructions`, async () => {
+      const result = await runInit(workspace, mode);
+      expect(result.exitCode).toBe(0);
+      const rules = readFileSync(join(workspace, "AGENTS.md"), "utf8");
+      expect(rules).toContain(`--workspace '${workspace}'`);
+      expect(rules).toContain("observer-owned binding");
+      expect(rules).toContain("foreground fallback");
+      expect(rules).toContain("life/v3/");
+      expect(rules).toContain("real source message");
+      expect(rules).not.toContain("{{");
+      expect(Buffer.byteLength(rules)).toBeLessThan(8 * 1024);
+      for (const path of ["AGENTS.md", "MEMORY.md", "memory/README.md", "life/README.md", "life/index.md"]) {
+        const content = readFileSync(join(workspace, path), "utf8");
+        expect(content).not.toMatch(/qmd (?:query|update|embed) [^\n]*-c life/);
+        expect(content).not.toContain("Increment `accessCount`");
+        expect(content).not.toContain("Writes facts to appropriate entity `items.json`");
+        expect(content).not.toContain("Run `qmd update`");
+      }
+      // Foundation does not manufacture activation evidence or legacy facts.
+      expect(existsSync(join(workspace, "memory-state/memory-observation/projection.json"))).toBe(false);
+      expect(existsSync(join(workspace, "memory-state/kg-v3/live-ingress.json"))).toBe(false);
+      expect(existsSync(join(workspace, "life/v3/current-summary.md"))).toBe(false);
+      expect(result.stdout).toContain("Memory Worker: not provisioned by init");
+    });
+  }
+
+  test("fresh generated CLI runs without a global launcher, from another cwd, with literal shell-special paths", async () => {
+    rmSync(workspace, { recursive: true, force: true });
+    workspace = mkdtempSync(join(tmpdir(), "engram init's $& path-"));
+    expect((await runInit(workspace, ["--workspace-only"])).exitCode).toBe(0);
+    const rules = readFileSync(join(workspace, "AGENTS.md"), "utf8");
+    expect(rules).not.toContain("{{");
+    const command = rules.match(/^bun .+ --workspace .+ qmd resolve$/m)?.[0];
+    expect(command).toBeDefined();
+    const proc = Bun.spawnSync(["sh", "-c", command], {
+      cwd: tmpdir(), env: { ...process.env, ENGRAM_QMD: FAKE_QMD }, stdout: "pipe", stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(0);
+    expect(proc.stdout.toString()).toContain(workspace);
+    for (const path of ["memory/README.md", "life/README.md"]) {
+      expect(readFileSync(join(workspace, path), "utf8")).not.toContain("{{");
+    }
+  });
+
   test("QMD bootstrap plans canonical scheduler without creating files or enabling it", async () => {
     const manifest = join(workspace, 'manifest.json');
     writeFileSync(manifest, JSON.stringify({ schema: 'engram.qmd.global-registry.v1', index: { name: 'test' }, workspaces: [], collections: [] }));

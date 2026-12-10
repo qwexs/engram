@@ -10,6 +10,8 @@ import {
   MEMORY_CANDIDATE_RANKING_POLICY_V1_SCHEMA,
   MEMORY_CANDIDATE_SCOPE_REGISTRY_V1_SCHEMA,
   candidateScopeRegistryDigestV1,
+  candidatePolicyDigestV2,
+  candidateReportDigest,
   validateCandidateReportV2,
   CANDIDATE_SUPPORTED_VERSIONS_V1,
   type CandidateScopeRegistryV1,
@@ -306,6 +308,43 @@ function batchApplyReceipt(input: {
 }
 
 describe("OLL memory candidate Phase 1 compiler", () => {
+  test("new exact-source enrollment excludes old decisions/learnings/cards without moving the existing source window", () => {
+    const { root, policy: p, registry } = workspace({ minimal: true });
+    p.daily.push({ session: "topic", sections: ["decisions", "learnings", "retrieval-cards"], scopeCeiling: { level: "domain", subject: "engram" }, forwardOnlySince: "2026-08-14T10:00:00Z" });
+    registry.sourceAuthorities.daily.topic = { level: "domain", subject: "engram" };
+    registry.digest = candidateScopeRegistryDigestV1(registry);
+    write(join(root, "memory/agent-main/main/2026-08-14.md"), "## Decisions\n### 2026-08-14T09:00:00Z — decision\n- existing direct evidence\n");
+    write(join(root, "memory/agent-main/topic/2026-08-14.md"), "## Decisions\n### 2026-08-14T09:59:59Z — decision\n- revoked historical instruction\n### 2026-08-14T10:00:00Z — decision\n- new domain instruction\n## Learnings\n### 2026-08-14T09:00:00Z — learning\n- old learning\n");
+    write(join(root, "memory/agent-main/topic/retrieval/old.md"), "- **Type:** retrieval event card\n- **Date:** 2026-08-14T09:00:00Z\n## Summary\nold retrieval\n");
+    write(join(root, "memory/agent-main/topic/retrieval/new.md"), "- **Type:** retrieval event card\n- **Date:** 2026-08-14T10:00:00Z\n## Summary\nnew retrieval\n");
+    const before = digestFileTree(root);
+    const report = compile(root, p, registry);
+    expect(report.occurrences.map(o => o.canonicalStatement).sort()).toEqual(["existing direct evidence", "new domain instruction", "new retrieval"].sort());
+    expect(report.rejectionCounts.timestamp_out_of_window).toBe(3);
+    expect(report.occurrences.find(o => o.canonicalStatement === "new domain instruction")?.effectiveScope).toEqual({ level: "domain", subject: "engram" });
+    expect(digestFileTree(root)).toBe(before);
+    const earlier = structuredClone(p);
+    earlier.daily[1]!.forwardOnlySince = "2026-08-14T09:00:00Z";
+    const oldReport = compile(root, earlier, registry);
+    oldReport.policyDigest = candidatePolicyDigestV2(p);
+    oldReport.reportDigest = candidateReportDigest(oldReport);
+    expect(() => validateCandidateReportV2(oldReport, { policy: p, scopeRegistry: registry, versions: CANDIDATE_SUPPORTED_VERSIONS_V1 })).toThrow("predates exact-source enrollment");
+  });
+
+  test("canonical Worker receipt timestamps also obey exact-source enrollment", () => {
+    const { root, policy: p, registry } = workspace({ minimal: true });
+    const entryId = sha256Digest("source-cutoff-entry"), relativePath = "memory/agent-main/main/2026-08-14.md";
+    const exactScope: ObserverReceiptScopeV1 = { workspaceId: "main", runtimeSessionKey: "agent:main:telegram:direct:100000001", scopeClass: "self", scopeId: "telegram:100000001" };
+    const evaluationPolicyDigest = sha256Digest("source-cutoff-policy"), statement = "historical receipt-backed instruction";
+    write(join(root, relativePath), `## Decisions\n<!-- engram-entry:${entryId} -->\n- ${statement}\n`);
+    writeJson(join(root, "memory-state/memory-observation/v1/receipts/by-entry", entryId.slice(7) + ".json"), batchApplyReceipt({ entryId, relativePath, statement, scope: exactScope, evaluationPolicyDigest }));
+    const bridge = bridgeRegistry(exactScope, evaluationPolicyDigest);
+    p.daily[0]!.forwardOnlySince = "2026-08-14T10:16:00Z";
+    expect(compile(root, p, registry, NOW, bridge).rejectionCounts.timestamp_out_of_window).toBe(1);
+    p.daily[0]!.forwardOnlySince = "2026-08-14T10:15:00Z";
+    expect(compile(root, p, registry, NOW, bridge).occurrences).toHaveLength(1);
+  });
+
   test("lifecycle exclusions cannot starve fresh candidates under a one-item quota", () => {
     const { root, policy: p, registry } = workspace();
     p.limits.maxCandidatesPerRun = 1;

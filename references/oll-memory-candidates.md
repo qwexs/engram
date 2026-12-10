@@ -30,6 +30,14 @@ ranking metadata only; they are never standalone learning evidence.
 Every source has a maximum scope. The applicator requires an exact match and
 rejects scope broadening. Credential-like text is filtered before persistence.
 
+An exact `daily` source may additionally set `forwardOnlySince` (RFC3339).
+It must be at or after the global policy boundary and applies to its decisions,
+learnings and retrieval cards, including canonical Worker receipt timestamps.
+Omitting it preserves the existing source window. Use it when enrolling a new
+topic without replaying revoked historical instructions or moving the window
+for an already active direct chat. Report validation independently checks this
+boundary; it does not rewrite, delete or mark historical memory as processed.
+
 ## Separate evidence and behavior contracts
 
 `oll.memory-evidence-occurrence.v1` is not an `oll.adaptation-signal.v1`.

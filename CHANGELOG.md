@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **fix(oll): bound new daily source enrollment without replaying old instructions.**
+  Allow an optional narrowing-only `daily[].forwardOnlySince` boundary for
+  decisions, learnings and retrieval cards, including Worker receipt-backed
+  records. Preserve existing source windows and reject pre-enrollment
+  occurrences during independent report validation. Keep scope, receipt and
+  lifecycle gates unchanged; do not activate any source automatically.
+
 - **fix(setup): give fresh installations and new chat domains current memory structure/rules.**
   Replace stale manual-capture, raw-QMD and v2 extraction/counter recipes in
   fresh workspace templates with ownership-aware capture, typed KG boundaries,

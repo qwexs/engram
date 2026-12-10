@@ -472,6 +472,8 @@ export function verifyObserverReceiptAdmission(
 }
 
 function parseDailyFile(options: CompileMemoryCandidateReportV2Options, session: CandidateSourcePolicyV2["daily"][number], source: StableSource, occurrences: EvidenceOccurrenceV1[], rejections: Partial<Record<CandidateReasonCode, number>>): void {
+  // Policy validation ensures this source boundary can only narrow the global window.
+  if (session.forwardOnlySince) options = { ...options, policy: { ...options.policy, forwardOnlySince: session.forwardOnlySince } };
   const authority = options.scopeRegistry.sourceAuthorities.daily[session.session];
   const scope = effectiveScope(options.scopeRegistry, authority, session.scopeCeiling);
   const fileDate = basename(source.relativePath, ".md");
@@ -555,6 +557,8 @@ function parseDailyFile(options: CompileMemoryCandidateReportV2Options, session:
 }
 
 function parseRetrievalCard(options: CompileMemoryCandidateReportV2Options, session: CandidateSourcePolicyV2["daily"][number], source: StableSource, occurrences: EvidenceOccurrenceV1[], rejections: Partial<Record<CandidateReasonCode, number>>): void {
+  // Policy validation ensures this source boundary can only narrow the global window.
+  if (session.forwardOnlySince) options = { ...options, policy: { ...options.policy, forwardOnlySince: session.forwardOnlySince } };
   if (!session.sections.includes("retrieval-cards")) return;
   if (!/\*\*Type:\*\*\s*retrieval event card/i.test(source.text)) return;
   const date = /\*\*Date:\*\*\s*([^\n]+)/i.exec(source.text)?.[1]?.trim();

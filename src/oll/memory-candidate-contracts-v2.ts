@@ -115,6 +115,8 @@ export interface CandidateSourcePolicyV2 {
     session: string;
     sections: Array<"decisions" | "learnings" | "retrieval-cards">;
     scopeCeiling: CandidateScope;
+    /** Optional exact-source enrollment boundary; may only narrow the global window. */
+    forwardOnlySince?: string;
   }>;
   domains: Array<{
     domainId: string;
@@ -507,10 +509,10 @@ function invariant(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function exactKeys(value: unknown, required: readonly string[], label: string): Record<string, unknown> {
+function exactKeys(value: unknown, required: readonly string[], label: string, optional: readonly string[] = []): Record<string, unknown> {
   invariant(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object`);
   const row = value as Record<string, unknown>;
-  const expected = new Set(required);
+  const expected = new Set([...required, ...optional]);
   for (const key of required) invariant(key in row, `${label} missing field: ${key}`);
   for (const key of Object.keys(row)) invariant(expected.has(key), `${label} unknown field: ${key}`);
   return row;
@@ -594,12 +596,16 @@ export function validateCandidatePolicyV2(value: unknown): CandidateSourcePolicy
   invariant(Array.isArray(row.daily), "candidate policy daily must be an array");
   const dailySessions = new Set<string>();
   for (const [index, value] of row.daily.entries()) {
-    const item = exactKeys(value, ["session", "sections", "scopeCeiling"], `daily source ${index}`);
+    const item = exactKeys(value, ["session", "sections", "scopeCeiling"], `daily source ${index}`, ["forwardOnlySince"]);
     invariant(typeof item.session === "string" && SUBJECT_RE.test(item.session) && !dailySessions.has(item.session), `daily source ${index} session is invalid or duplicated`);
     dailySessions.add(item.session);
     stringArray(item.sections, `daily source ${index} sections`, ["decisions", "learnings", "retrieval-cards"]);
     invariant(item.sections.length > 0, `daily source ${index} sections must not be empty`);
     scope(item.scopeCeiling, `daily source ${index} scopeCeiling`);
+    if (item.forwardOnlySince !== undefined) {
+      instant(item.forwardOnlySince, `daily source ${index} forwardOnlySince`);
+      invariant(Date.parse(item.forwardOnlySince as string) >= Date.parse(row.forwardOnlySince as string), `daily source ${index} forwardOnlySince cannot widen the global window`);
+    }
   }
   invariant(Array.isArray(row.domains), "candidate policy domains must be an array");
   const domainIds = new Set<string>();
@@ -717,6 +723,7 @@ function exactOccurrenceSourceContract(occurrence: EvidenceOccurrenceV1, policy:
     invariant(match[2] === expectedSection, "daily occurrence sourceClass/section mismatch");
     const entries = policy.daily.filter((entry) => entry.session === match[1] && entry.sections.includes(expectedSection));
     invariant(entries.length === 1, "daily occurrence does not match exactly one source policy entry");
+    invariant(Date.parse(occurrence.observedAt) >= Date.parse(entries[0].forwardOnlySince ?? policy.forwardOnlySince), "daily occurrence predates exact-source enrollment");
     const authoritativeScope = registry.sourceAuthorities.daily[match[1]];
     invariant(authoritativeScope, "daily occurrence lacks trusted source authority");
     return { policyScope: entries[0].scopeCeiling, authoritativeScope };
@@ -1393,7 +1400,7 @@ export const MEMORY_CANDIDATE_CONTRACT_JSON_SCHEMAS = {
     properties: {
       schema: { const: MEMORY_CANDIDATE_POLICY_V2_SCHEMA }, mode: { enum: ["disabled", "shadow", "materialize"] }, forwardOnlySince: instantJsonSchema,
       workspaceTimezone: { type: "string" }, legacyTimestampParser: { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["version", "daylightSavingAmbiguity"], properties: { version: { const: "legacy-local-v1" }, daylightSavingAmbiguity: { enum: ["reject", "earlier", "later"] } } }] },
-      daily: { type: "array", items: { type: "object", additionalProperties: false, required: ["session", "sections", "scopeCeiling"], properties: { session: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,299}$" }, sections: { type: "array", minItems: 1, uniqueItems: true, items: { enum: ["decisions", "learnings", "retrieval-cards"] } }, scopeCeiling: scopeJsonSchema } } },
+      daily: { type: "array", items: { type: "object", additionalProperties: false, required: ["session", "sections", "scopeCeiling"], properties: { forwardOnlySince: instantJsonSchema, session: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,299}$" }, sections: { type: "array", minItems: 1, uniqueItems: true, items: { enum: ["decisions", "learnings", "retrieval-cards"] } }, scopeCeiling: scopeJsonSchema } } },
       domains: { type: "array", items: { type: "object", additionalProperties: false, required: ["domainId", "formats", "scopeCeiling"], properties: { domainId: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,299}$" }, formats: { type: "array", minItems: 1, uniqueItems: true, items: { enum: ["canonical-decisions-v1", "canonical-proposals-v1"] } }, scopeCeiling: scopeJsonSchema } } },
       kg: { type: "array", items: { type: "object", additionalProperties: false, required: ["entityPrefix", "kinds", "admittedScopes", "scopeMapping"], properties: { entityPrefix: { type: "string", pattern: "^[a-z][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)*/$" }, kinds: { type: "array", minItems: 1, uniqueItems: true, items: { enum: ["decision", "preference", "constraint"] } }, admittedScopes: { type: "array", minItems: 1, uniqueItems: true, items: { type: "string" } }, scopeMapping: { type: "object", minProperties: 1, additionalProperties: scopeJsonSchema } } } },
       limits: { type: "object", additionalProperties: false, required: ["maxCandidatesPerRun", "maxContextBytes", "maxOccurrencesPerCluster", "sourceQuotas"], properties: { maxCandidatesPerRun: { type: "integer", minimum: 1, maximum: 200 }, maxContextBytes: { type: "integer", minimum: 1024, maximum: 262144 }, maxOccurrencesPerCluster: { type: "integer", minimum: 1, maximum: 100 }, sourceQuotas: { type: "object", additionalProperties: false, required: ["daily-decision", "daily-learning", "retrieval-card", "domain-decision", "domain-proposal", "kg-assertion"], properties: Object.fromEntries(["daily-decision", "daily-learning", "retrieval-card", "domain-decision", "domain-proposal", "kg-assertion"].map((key) => [key, { type: "integer", minimum: 0, maximum: 100 }])) } } },

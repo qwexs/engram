@@ -453,6 +453,21 @@ describe("OLL memory candidate Phase 0B contracts", () => {
     expect(() => validateCandidatePolicyV2(broadPrefix)).toThrow("anchored namespace");
   });
 
+  test("optional daily enrollment timestamps validate in TypeScript and JSON Schema and never widen the global window", () => {
+    const p = policy();
+    p.daily[0]!.forwardOnlySince = "2026-08-14T10:00:00Z";
+    expect(validateCandidatePolicyV2(p)).toEqual(p);
+    const ajv = new Ajv({ allErrors: true, strict: false });
+    addFormats(ajv);
+    const validate = ajv.compile(MEMORY_CANDIDATE_CONTRACT_JSON_SCHEMAS.policy);
+    expect(validate(p), JSON.stringify(validate.errors)).toBe(true);
+    p.daily[0]!.forwardOnlySince = "2026-08-14";
+    expect(validate(p)).toBe(false);
+    expect(() => validateCandidatePolicyV2(p)).toThrow();
+    p.daily[0]!.forwardOnlySince = "2026-01-01T00:00:00Z";
+    expect(() => validateCandidatePolicyV2(p)).toThrow("cannot widen the global window");
+  });
+
   test("production template copies remain byte-identical and canonical source fixtures expose every grammar", () => {
     for (const [fixture, production] of [
       ["domain-decisions-template.md", "templates/domain/decisions.md"],

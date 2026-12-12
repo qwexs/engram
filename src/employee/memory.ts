@@ -1,4 +1,5 @@
-import { writeFileSync, rmSync, existsSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
+import { rmSync, existsSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
+import { withDailyNoteLock } from "../daily-note-lock.ts";
 import { join } from "node:path";
 import { resolveDomainContextSource } from "../context-delivery/source-adapters.ts";
 import { neutralizeDeliveryMarkers } from "../context-delivery/markdown-records.ts";
@@ -60,16 +61,20 @@ export async function employeeMemory(workspace: string, request: Request) {
   const context = checkWorkspace(workspace, scope);
   // A failed update must not leave the old readiness marker as the only
   // proof. The next admission retries maintenance, never the note append.
-  const local = join(workspace, ".qmd");
-  const refresh = async (markers: string[]) => {
+  const local = join(workspace, "memory", "agent-" + agentId, domain);
+  const refresh = async () => {
+    const markers = readdirSync(local).filter(name => /^\.pending-\d{4}-\d{2}-\d{2}-[0-9a-f-]{36}$/i.test(name));
+    if (!markers.length) return true;
+    for (const name of markers) {
+      withDailyNoteLock(join(local, name.slice(9, 19) + ".md"), () => {}, { waitMs: 500 });
+    }
     const result = await runWorkspaceQmdMaintenance({ workspace, skipEmbed: true, timeoutMs: 4000 });
     if (result.status !== "ok") return false;
     for (const name of markers) rmSync(join(local, name), { force: true });
     return true;
   };
   if (request.action === "check") {
-    const pending = readdirSync(local).filter(name => /^pending-[0-9a-f-]{36}$/i.test(name));
-    if (pending.length) requireScope(await refresh(pending));
+    requireScope(await refresh());
     const marker = "scope" + domain.slice(9);
     const hits = await searchEmployee(workspace, sessionKey, domain, marker);
     requireScope(hits.some(hit => hit.file.endsWith("/scope.md") && hit.snippet.includes(marker)));
@@ -84,9 +89,7 @@ export async function employeeMemory(workspace: string, request: Request) {
       "--text", note, "--source-run", request.runId],
       { cwd: workspace, stdout: "ignore", stderr: "ignore" });
     requireScope(await append.exited === 0);
-    const marker = "pending-" + request.runId;
-    writeFileSync(join(local, marker), "", { flag: "wx", mode: 0o600 });
-    return await refresh([marker]) ? "saved" : "saved; search index not updated";
+    return await refresh() ? "saved" : "saved; search index not updated";
   }
   const hits = request.query ? await searchEmployee(workspace, sessionKey, domain, request.query) : [];
   const notes = hits.filter(hit => !hit.file.endsWith("/scope.md"))

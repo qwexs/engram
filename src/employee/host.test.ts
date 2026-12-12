@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { unlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { readdirSync, unlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { explicitNote, registerEmployeeHost, searchTerms } from "./host.ts";
@@ -135,6 +135,7 @@ test("daily writer deduplicates the actual source run under its lock", () => {
     expect(repeated.exitCode).toBe(0);
     expect(write("other").exitCode).not.toBe(0);
     const path=JSON.parse(repeated.stdout.toString()).file;
+    expect(readdirSync(join(path,"..")).filter(name=>name.endsWith(run))).toHaveLength(1);
     expect(readFileSync(path,"utf8").match(/cobalt/g)).toHaveLength(1);
   }finally{rmSync(workspace,{recursive:true,force:true});}
 });

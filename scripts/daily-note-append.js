@@ -190,6 +190,9 @@ withDailyNoteLock(notePath, () => {
     if (lines[i].trim() !== "") lastContentLine = i;
   }
   lines.splice(lastContentLine + 1, 0, ...entryLines);
+  // Publish before the write under this lock. Recovery waits for the same
+  // lock, so even termination immediately after append leaves a retry path.
+  if (sourceRun) writeFileSync(join(noteDir, `.pending-${today}-${sourceRun}`), "", { flag: "wx", mode: 0o600 });
   writeFileSync(notePath, lines.join("\n"), "utf8");
 });
 

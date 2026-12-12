@@ -42,6 +42,15 @@ export function invoke(config: WebConfig, workspace: string, input: Request): Pr
   });
 }
 
+// Some Gateway builds reject an empty tool surface when the installation
+// has a global alsoAllow. Permit only the native status entry in that case.
+// The prompt restriction and the execution veto still disable every call.
+export function isolatedTools(tools?: Record<string, unknown>) {
+  if (!tools || Object.keys(tools).some(key => !["profile", "allow", "deny"].includes(key))) return false;
+  return (Array.isArray(tools.deny) && tools.deny.includes("*") && tools.allow === undefined) ||
+    (Array.isArray(tools.allow) && tools.allow.length === 1 && tools.allow[0] === "session_status" && tools.deny === undefined);
+}
+
 export function registerEmployeeHost(api: any, config: WebConfig, execute = invoke) {
   let bindings: EmployeeBindings | undefined;
   let workspace: string;
@@ -66,7 +75,7 @@ export function registerEmployeeHost(api: any, config: WebConfig, execute = invo
       const hooks = current.plugins?.entries?.["engram-context-delivery"]?.hooks;
       if (!entry?.workspace || entry.default || current.agents?.default === config.agentId ||
           hooks?.allowConversationAccess !== true || hooks?.allowPromptInjection !== true ||
-          !isAbsolute(config.bun) || !isAbsolute(config.root) || !entry.tools?.deny?.includes("*") ||
+          !isAbsolute(config.bun) || !isAbsolute(config.root) || !isolatedTools(entry.tools) ||
           current.bindings?.some((b: any) => b.agentId === config.agentId))
         throw Error("Expected dedicated employee dashboard agent without tools or external routes");
       workspace = realpathSync(entry.workspace);
@@ -106,6 +115,12 @@ export function registerEmployeeHost(api: any, config: WebConfig, execute = invo
       bindings?.close();
       bindings = undefined;
     },
+  });
+
+  api.on("before_tool_call", (_event: unknown, ctx: { agentId?: string; sessionKey?: string }) => {
+    if (ctx.agentId === config.agentId || ctx.sessionKey?.startsWith("agent:" + config.agentId + ":")) {
+      return { block: true, blockReason: "Tools are disabled for employee chats." };
+    }
   });
 
   // Capture is a separate host phase. Prompt delivery below is read-only.

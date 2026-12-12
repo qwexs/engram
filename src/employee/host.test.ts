@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, unlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { explicitNote, registerEmployeeHost, searchTerms } from "./host.ts";
+import { explicitNote, isolatedTools, registerEmployeeHost, searchTerms } from "./host.ts";
 import { EmployeeBindings } from "./bindings.ts";
 import { checkWorkspace, selectedLearnings } from "./memory.ts";
 
@@ -45,6 +45,15 @@ test("domain follows the employee across sessions and restarts, not chat names",
   } finally { db.close(); rmSync(dir,{recursive:true,force:true}); }
 });
 
+test("dedicated employee agent permits no extra tools or provider overrides", () => {
+  expect(isolatedTools({deny:["*"]})).toBe(true);
+  expect(isolatedTools({profile:"full",allow:["session_status"]})).toBe(true);
+  for (const policy of [undefined, {}, {allow:[]}, {allow:["exec"]}, {allow:["session_status","read"]},
+    {allow:["session_status"], alsoAllow:["exec"]}, {deny:["*"],byProvider:{}}]) {
+    expect(isolatedTools(policy)).toBe(false);
+  }
+});
+
 test("private admission needs actual readiness; prompt delivery cannot capture, replay or switch an employee", async () => {
   const directory = mkdtempSync(join(tmpdir(), "admission-"));
   const cfg = {...config, directory, clientGid:process.getgid!(), root:directory, bun:process.execPath};
@@ -71,6 +80,9 @@ test("private admission needs actual readiness; prompt delivery cannot capture, 
   try {
     await service.start();
     const a=fixture("a");
+    expect(hooks.before_tool_call({toolName:"session_status"},a.ctx).block).toBe(true);
+    expect(hooks.before_tool_call({}, {sessionKey:a.ctx.sessionKey}).block).toBe(true);
+    expect(hooks.before_tool_call({}, {agentId:"other",sessionKey:"agent:other:main"})).toBeUndefined();
     expect((await post("register",a.input)).code).toBe(503);
     ready=true;
     expect((await post("status",a.ctx)).state).toBe("conflict");

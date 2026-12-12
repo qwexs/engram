@@ -49,7 +49,11 @@ bun --no-env-file bin/engram --workspace "$WORKSPACE" qmd search "example" -c "$
 
 Install the Node bundle of integrations/openclaw-context-delivery with
 `openclaw/plugin-sdk/core` external. Set the agent's tools.deny to ["*"],
-with no delivery routes. Enable allowConversationAccess and allowPromptInjection
+with no delivery routes. If global tools.alsoAllow causes OpenClaw to
+reject an empty tool surface before prompt preparation, replace tools.deny
+with tools.allow set to ["session_status"] on this agent only. The employee
+hook restricts prompt tools to an empty list and vetoes execution in
+before_tool_call, including that native status tool. Enable allowConversationAccess and allowPromptInjection
 for this plugin. Under its config, set `employee` with agentId, spaceId,
 directory (socket parent), clientGid, bun (absolute executable) and root
 (absolute path to the matching Engram release including scripts and schemas).

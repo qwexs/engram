@@ -1,4 +1,3 @@
-import { registerPersonal } from "../../src/web-personal/service.ts";
 import { resolve } from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/core";
 import { ContextDeliveryOwner } from "../../src/context-delivery/owner.ts";
@@ -10,13 +9,6 @@ export default definePluginEntry({
   name: "Engram Context Delivery",
   description: "Read-only, policy-gated KG, OLL, domain, and exact-session context owner.",
   register(api: any) {
-    const web = api.pluginConfig?.webPersonal;
-    if (web) {
-      registerPersonal(api, web);
-      // Hosts using the original Telegram hooks can opt out of a second
-      // delivery owner. Existing context delivery installations keep theirs.
-      if (web.only) return;
-    }
     const stateRoot = resolve(process.env.ENGRAM_STATE_ROOT || "/opt/openclaw/state/engram");
     const owner = new ContextDeliveryOwner({
       stateRoot,
@@ -28,7 +20,6 @@ export default definePluginEntry({
     const loggedReceipts = new Map<string, string>();
 
     api.on("before_prompt_build", (event: any, ctx: any) => {
-      if (web && ctx?.agentId === web.agentId) return;
       try {
         const result = owner.prepare(event || {}, ctx || {});
         if (result.receipt && typeof ctx?.runId === "string") {

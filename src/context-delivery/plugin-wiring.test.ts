@@ -47,18 +47,6 @@ test("production adapter compiles and registers one prompt contribution hook", a
 
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../../integrations/openclaw-context-delivery/openclaw.plugin.json"), "utf8"));
     expect(manifest.activation.onCapabilities).toEqual(["hook"]);
-    const tools: string[] = [];
-    hooks.clear();
-    plugin.default.register({
-      ...api, pluginConfig: { webPersonal: { agentId: "drafts", only: true } },
-      registerService() {},
-      registerTool(_factory: unknown, spec: { name: string }) {
-        expect(manifest.contracts.tools).toContain(spec.name);
-        tools.push(spec.name);
-      },
-    });
-    expect(tools).toEqual(["engram_personal_search"]);
-    expect(hooks.get("before_prompt_build")![0]!({}, { agentId: "other" })).toBeUndefined();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

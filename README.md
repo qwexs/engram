@@ -127,8 +127,6 @@ Domains give ephemeral workers and long-running chats a persistent, bounded cont
 | `dev-project` | KG entity | engineering work and spawned subagents |
 | `cron-task` | schedule | background workers with durable state |
 
-For dashboard chats without Telegram, [web personal domains](references/web-personal-domains.md) let multiple chats share one employee’s explicit notes while keeping separate histories.
-
 Topic domains keep `decisions.md`, `status.md`, and `changelog.md`. Domain context is injected at bootstrap; it is not copied into every prompt or exposed to sibling projects.
 
 For an already enrolled project workspace, creating a topic domain is one resumable operation: registry entry, host route, exact QMD collections, and Memory Worker binding are verified together.

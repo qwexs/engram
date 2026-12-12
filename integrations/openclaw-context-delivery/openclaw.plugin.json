@@ -2,26 +2,12 @@
   "id": "engram-context-delivery",
   "name": "Engram Context Delivery",
   "description": "Read-only, policy-gated KG, OLL, domain, and exact-session context owner.",
-  "contracts": { "tools": ["engram_personal_search"] },
   "activation": {
     "onCapabilities": ["hook"]
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {
-      "webPersonal": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["agentId", "spaceId", "directory", "clientGid"],
-        "properties": {
-          "only": { "type": "boolean" },
-          "agentId": { "type": "string" },
-          "spaceId": { "type": "string" },
-          "directory": { "type": "string" },
-          "clientGid": { "type": "integer", "minimum": 0 }
-        }
-      }
-    }
+    "properties": {}
   }
 }

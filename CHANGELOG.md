@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- **feat(context): add opt-in [web personal domains](references/web-personal-domains.md).**
-  Bind multiple dashboard sessions to one verified employee, capture explicit
-  notes on matching runs and scope retrieval independently of Telegram.
-
 - **fix(oll): bound new daily source enrollment without replaying old instructions.**
   Allow an optional narrowing-only `daily[].forwardOnlySince` boundary for
   decisions, learnings and retrieval cards, including Worker receipt-backed

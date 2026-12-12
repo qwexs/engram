@@ -1,0 +1,140 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { unlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { explicitNote, registerEmployeeHost, searchTerms } from "./host.ts";
+import { EmployeeBindings } from "./bindings.ts";
+import { checkWorkspace } from "./memory.ts";
+
+const config = { spaceId: "company", agentId: "drafts" };
+const fixture = (who: string) => {
+  const request = { ...config, provider: "oidc" as const, subject: "oidc:" + who.repeat(64),
+    sessionKey: "agent:drafts:dashboard:" + randomUUID() };
+  const ctx = { ...request, sessionId: randomUUID() };
+  return { ctx, input: { request, assignedDraftAgentId: "drafts", verifiedSession: {
+    ownerVerified: true as const, runStarted: false as const, key: request.sessionKey,
+    agentId: "drafts", sessionId: ctx.sessionId } } };
+};
+
+test("personal notes are explicit, bounded and never silently truncated", () => {
+  expect(explicitNote("Запомни: орхидея")).toBe("орхидея");
+  expect(explicitNote("Запомни как пример")).toBeUndefined();
+  for (const ambiguous of ["", "один\nдва", "факт. Ответь коротко.", "x".repeat(2049), "--session", "<!-- receipt -->"])
+    expect(explicitNote("Запомни: " + ambiguous)).toBe("");
+  expect(searchTerms("Вспомни код 42")).toBe("код 42");
+  expect(searchTerms("Какое моё учебное кодовое слово?")).toBe("учебное кодовое слово");
+});
+
+test("domain follows the employee across sessions and restarts, not chat names", () => {
+  const dir = mkdtempSync(join(tmpdir(), "assignment-"));
+  let db = new EmployeeBindings(dir, config);
+  try {
+    const [a, b, aa, bb] = ["a","b","a","b"].map(fixture);
+    for (const f of [a,b,aa,bb]) expect(db.register(f.input)).toEqual(db.register(f.input));
+    db.close();
+    db = new EmployeeBindings(dir, config);
+    expect(db.verify(a.ctx)).toEqual(db.verify(aa.ctx));
+    expect(db.verify(b.ctx)).toEqual(db.verify(bb.ctx));
+    expect(db.verify(b.ctx)).not.toEqual(db.verify(a.ctx));
+    expect(() => db.verify({...a.ctx,sessionId:aa.ctx.sessionId})).toThrow();
+    expect(() => db.register({...a.input,request:{...a.input.request,subject:b.ctx.subject}})).toThrow();
+    expect(() => db.register({...a.input,verifiedSession:{...a.input.verifiedSession,runStarted:true}})).toThrow();
+    expect(() => db.verify({...a.ctx,spaceId:"other"})).toThrow();
+  } finally { db.close(); rmSync(dir,{recursive:true,force:true}); }
+});
+
+test("private admission needs actual readiness; prompt delivery cannot capture, replay or switch an employee", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "admission-"));
+  const cfg = {...config, directory, clientGid:process.getgid!(), root:directory, bun:process.execPath};
+  const hooks:Record<string, Function>={};
+  let service:any, ready=false;
+  const actions:string[]=[];
+  const entry={workspace:directory,tools:{deny:["*"]}};
+  const deliver=registerEmployeeHost({
+    runtime:{config:{current:()=>({agents:{entries:{drafts:entry}},plugins:{
+      entries:{"engram-context-delivery":{hooks:{allowPromptInjection:true,allowConversationAccess:true}}},
+    }})}},
+    registerService(s:unknown){ service=s; },
+    on(k:string,f:Function){ hooks[k]=f; },
+  },cfg,async (_cfg,_workspace,r)=>{
+    if(!ready) throw Error();
+    actions.push(r.action);
+    return r.action==="check" ? "ready" : r.action==="capture" ? "saved" : "domain";
+  });
+  const post=async(path:string,body:unknown)=>{
+    const res=await fetch("http://localhost/v1/"+path,{unix:directory+"/memory.sock",method:"POST",
+      body:JSON.stringify(body),headers:{"Content-Type":"application/json"}});
+    return {code:res.status,...await res.json() as any};
+  };
+  try {
+    await service.start();
+    const a=fixture("a");
+    expect((await post("register",a.input)).code).toBe(503);
+    ready=true;
+    expect((await post("status",a.ctx)).state).toBe("conflict");
+    expect((await post("register",a.input)).state).toBe("ready");
+    const turn={runId:randomUUID(),text:"Запомни: факт"};
+    expect((await post("status",{...a.ctx,turn})).runId).toBe(turn.runId);
+    expect((await post("status",{...a.ctx,turn:{...turn,text:"replacement"}})).state).toBe("conflict");
+    const ctx={...a.ctx,runId:turn.runId,workspaceDir:directory,trigger:"user"};
+    actions.length=0;
+    for(const bad of [{trigger:"cron"},{runId:randomUUID()},{sessionId:randomUUID()},{workspaceDir:"/other"}]){
+      await hooks.agent_turn_prepare({},{...ctx,...bad});
+      expect((await deliver({...ctx,...bad})).prependContext).toContain("unavailable");
+    }
+    expect(actions).toEqual([]);
+    expect((await deliver(ctx)).prependContext).toContain("unconfirmed");
+    await Promise.all([1,2].map(()=>hooks.agent_turn_prepare({},ctx)));
+    expect((await deliver(ctx)).prependContext).toContain("saved");
+    expect(actions).toEqual(["recall","capture","recall"]);
+    hooks.agent_end({},ctx);
+    expect((await deliver(ctx)).prependContext).toContain("unavailable");
+  } finally { await service.stop(); rmSync(directory,{recursive:true,force:true}); }
+});
+
+test("workspace preflight rejects a redirected or archived employee collection", () => {
+  const workspace=mkdtempSync(join(tmpdir(),"employee-root-"));
+  const domain="employee-"+"a".repeat(64);
+  const scope={kind:"employee" as const,domain,sessionKey:fixture("a").ctx.sessionKey,agentId:"drafts"};
+  const root=join(workspace,"memory/agent-drafts",domain);
+  const dir=join(workspace,"memory/domains",domain);
+  const qmd=join(workspace,".qmd");
+  try{
+    for(const d of [dir,root,qmd]) mkdirSync(d,{recursive:true});
+    for(const name of ["agents","status","decisions","changelog"]) writeFileSync(join(dir,name+".md"),"");
+    const save=(archived:boolean)=>writeFileSync(join(workspace,"memory/domains/registry.json"),
+      JSON.stringify({domains:{[domain]:{type:"employee",enabled:true,archived,qmdCollections:[domain]}}}));
+    save(false);
+    writeFileSync(join(workspace,"engram.json"),JSON.stringify({workspace:{id:"drafts"},qmd:{localIndex:true,collections:[domain]}}));
+    writeFileSync(join(qmd,"index.yaml"),JSON.stringify({collections:{[domain]:{path:root,pattern:"*.md"}}}));
+    expect(()=>checkWorkspace(workspace,scope)).toThrow();
+    writeFileSync(join(qmd,"index.sqlite"),"");
+    expect(checkWorkspace(workspace,scope)).toContain("Domain: "+domain);
+    unlinkSync(join(qmd,"index.sqlite"));
+    symlinkSync(join(dir,"agents.md"),join(qmd,"index.sqlite"));
+    expect(()=>checkWorkspace(workspace,scope)).toThrow();
+    unlinkSync(join(qmd,"index.sqlite"));
+    writeFileSync(join(qmd,"index.sqlite"),"");
+    save(true);
+    expect(()=>checkWorkspace(workspace,scope)).toThrow();
+    save(false);
+    symlinkSync(join(dir,"agents.md"),join(root,"shadow.md"));
+    expect(()=>checkWorkspace(workspace,scope)).toThrow();
+  }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test("daily writer deduplicates the actual source run under its lock", () => {
+  const workspace=mkdtempSync(join(tmpdir(),"employee-write-"));
+  const run=randomUUID();
+  const write=(text:string)=>Bun.spawnSync([process.execPath,"--no-env-file",join(import.meta.dir,"../../scripts/daily-note-append.js"),
+    "--workspace",workspace,"--agent-id","drafts","--session","employee-"+"a".repeat(64),"--section","learnings","--text",text,"--source-run",run]);
+  try{
+    expect(write("cobalt").exitCode).toBe(0);
+    const repeated=write("cobalt");
+    expect(repeated.exitCode).toBe(0);
+    expect(write("other").exitCode).not.toBe(0);
+    const path=JSON.parse(repeated.stdout.toString()).file;
+    expect(readFileSync(path,"utf8").match(/cobalt/g)).toHaveLength(1);
+  }finally{rmSync(workspace,{recursive:true,force:true});}
+});

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **feat(employee):** bind verified dashboard chats to employee domains, capture explicit notes through the daily writer and use scoped Engram QMD CLI retrieval. No separate search tool. See [setup](references/employee-domains.md).
+
 - **fix(oll): bound new daily source enrollment without replaying old instructions.**
   Allow an optional narrowing-only `daily[].forwardOnlySince` boundary for
   decisions, learnings and retrieval cards, including Worker receipt-backed

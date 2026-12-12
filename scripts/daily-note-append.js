@@ -147,7 +147,15 @@ function buildTemplate(date) {
 `;
 }
 
-const entry = `- ${text}`;
+// Incoming dashboard turns can be prepared again by the host. Keep their
+// immutable receipt in the same append, under the daily writer lock.
+const sourceRun = opts["source-run"];
+if (sourceRun !== undefined && (typeof sourceRun !== "string" ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(sourceRun) ||
+    !/^employee-[a-f0-9]{64}$/.test(session) || sectionKey !== "learnings" || retrievalId ||
+    /[\r\n]|<!--/.test(text))) throw Error("Invalid employee daily-note source");
+const receipt = sourceRun ? `<!-- source-run:${sourceRun} -->` : "";
+const entry = `- ${text}` + (receipt ? " " + receipt : "");
 const entryLines = recordKind
   ? ["", `### ${recordTimestamp} — ${recordKind}`, "", entry]
   : [entry];
@@ -155,6 +163,10 @@ const entryLines = recordKind
 withDailyNoteLock(notePath, () => {
   if (!existsSync(noteDir)) mkdirSync(noteDir, { recursive: true });
   const content = existsSync(notePath) ? readFileSync(notePath, "utf8") : buildTemplate(today);
+  if (receipt && content.includes(receipt)) {
+    if (!content.split("\n").includes(entry)) throw Error("Conflicting daily-note source");
+    return;
+  }
   const lines = content.split("\n");
   const sectionHeader = `## ${sectionTitle}`;
   let sectionIdx = -1;

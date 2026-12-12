@@ -84,6 +84,7 @@ export type QmdOperationClass = "diagnostic" | "read" | "maintenance" | "provisi
 
 export type QmdCallerKind =
   | "operator"
+  | "employee"
   | "main"
   | "topic"
   | "subagent"

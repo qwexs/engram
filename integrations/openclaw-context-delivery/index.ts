@@ -1,3 +1,4 @@
+import { registerEmployeeHost } from "../../src/employee/host.ts";
 import { resolve } from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/core";
 import { ContextDeliveryOwner } from "../../src/context-delivery/owner.ts";
@@ -9,6 +10,8 @@ export default definePluginEntry({
   name: "Engram Context Delivery",
   description: "Read-only, policy-gated KG, OLL, domain, and exact-session context owner.",
   register(api: any) {
+    const employee = api.pluginConfig?.employee;
+    const deliver = employee && registerEmployeeHost(api, employee);
     const stateRoot = resolve(process.env.ENGRAM_STATE_ROOT || "/opt/openclaw/state/engram");
     const owner = new ContextDeliveryOwner({
       stateRoot,
@@ -20,6 +23,8 @@ export default definePluginEntry({
     const loggedReceipts = new Map<string, string>();
 
     api.on("before_prompt_build", (event: any, ctx: any) => {
+      if (employee && ctx?.agentId === employee.agentId) return deliver(ctx);
+      if (employee?.only) return;
       try {
         const result = owner.prepare(event || {}, ctx || {});
         if (result.receipt && typeof ctx?.runId === "string") {

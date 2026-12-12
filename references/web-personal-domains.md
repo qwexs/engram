@@ -15,7 +15,11 @@ starting with “Remember:” or “Запомни:” saves the remaining text 
 UTF-16 units) when the model prompt is built, even if generation later fails.
 Do not put secrets in notes. Plain chat, tool output and model answers are never
 selected for storage. Notes persist until operator removal. Recent notes and
-lexical hits from that employee are included in subsequent prompts. This path
+lexical hits from that employee are included in subsequent prompts, newest
+first by commit order. Search returns up to four matching notes in the same
+order. With OpenClaw structured Tool Search, discovery is available during
+a verified turn. Description and dispatch are restricted to the personal
+search tool. The target still requires its own verified invocation. This path
 uses SQLite FTS5 with a mandatory session-to-domain join, independent of the
 workspace QMD and Telegram Worker. Trusted host administrators can read the DB.
 

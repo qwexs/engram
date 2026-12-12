@@ -111,12 +111,16 @@ export class PersonalStore {
   search(r: Runtime, question: string, includeRecent = true) {
     const domain = this.bound(r);
     const words = question.slice(0, 2048).match(/[\p{L}\p{N}]{3,48}/gu)?.slice(0, 16);
-    const select = "SELECT n.body FROM notes n JOIN sessions s ON n.origin=s.key ";
+    const select = "SELECT n.id,n.body FROM notes n JOIN sessions s ON n.origin=s.key ";
     const matches = words ? this.db.prepare(select + `JOIN terms t ON t.rowid=n.id
       WHERE s.domain=? AND terms MATCH ? ORDER BY n.id DESC LIMIT 4`)
       .all(domain, words.map(w => '"' + w + '"').join(" OR ")) : [];
     if (!includeRecent) return matches.map(row => String(row.body));
     const recent = this.db.prepare(select + "WHERE s.domain=? ORDER BY n.id DESC LIMIT 3").all(domain);
-    return [...new Set([...matches, ...recent].map(row => String(row.body)))].slice(0, 5);
+    // Keep lexical hits even when older than the recent window, but never
+    // imply that a match is newer than a more recently committed note.
+    const selected = [...new Set([...matches, ...recent].map(row => String(row.body)))].slice(0, 5);
+    const ordered = [...matches, ...recent].sort((a, b) => Number(b.id) - Number(a.id));
+    return [...new Set(ordered.map(row => String(row.body)))].filter(body => selected.includes(body));
   }
 }

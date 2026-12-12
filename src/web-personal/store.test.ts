@@ -37,7 +37,8 @@ test("two employees share one agent, never a note, even on exact search after a 
     for (let i=0; i<6; i++) db.remember(a.ctx, String(i), "новая запись " + i);
     db.close();
     db = new PersonalStore(dir, assignment);
-    expect(db.search(aa.ctx, "орхидея")).toContain("орхидея");
+    expect(db.search(aa.ctx, "орхидея")).toEqual(["новая запись 5", "новая запись 4", "новая запись 3", "орхидея"]);
+    expect(db.search(aa.ctx, "запись", false)).toEqual(["новая запись 5", "новая запись 4", "новая запись 3", "новая запись 2"]);
     expect(db.search(aa.ctx, "василёк")).not.toContain("василёк");
     expect(db.search(bb.ctx, "орхидея")).toEqual(["василёк"]);
     const otherTurn = { runId: randomUUID(), text: "орхидея" };
@@ -143,6 +144,16 @@ test("the sole search tool requires a current, prepared invocation and cannot se
     const search = tool.create(ca);
     const execute = (q: string) => search.execute(ca.toolCallId,{query:q});
     expect(tool.create({...ca,agentId:"other"})).toBeNull();
+    expect(hooks.before_tool_call({toolName:"tool_search"},ca)).toBeUndefined();
+    expect(hooks.before_tool_call({toolName:"tool_search"},{...ca,runId:randomUUID()}).block).toBe(true);
+    for (const toolName of ["tool_describe", "dispatch_action"]) {
+      expect(hooks.before_tool_call({toolName,params:{id:name}},ca)).toBeUndefined();
+      expect(hooks.before_tool_call({toolName,params:{id:"read"}},ca).block).toBe(true);
+      expect(hooks.before_tool_call({toolName,params:{id:name,tool:"read"}},ca).block).toBe(true);
+    }
+    expect(hooks.before_tool_call({toolName:"dispatch_action",params:{
+      id:"openclaw:engram-context-delivery:"+name,args:{query:"mint"}
+    }},ca)).toBeUndefined();
     await expect(execute("mint")).rejects.toThrow(InvalidBinding);
     hooks.before_tool_call({toolName:name},ca);
     expect((await execute("mint")).content[0].text).toBe('["mint"]');

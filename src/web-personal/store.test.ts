@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PersonalStore, InvalidBinding } from "./store.ts";
-import { TurnInputs, serve } from "./service.ts";
+import { TurnInputs, serve, registerPersonal } from "./service.ts";
 
 const assignment = { spaceId: "company", agentId: "drafts" };
 const fixture = (who: string) => {
@@ -100,4 +100,58 @@ test("private socket exposes only registration and exact status", async () => {
     inputs.clear();
     expect((await post("search",ctx)).status).toBe(400);
   } finally { await stop(); db.close(); rmSync(directory, {recursive:true}); }
+});
+
+test("the sole search tool requires a current, prepared invocation and cannot select another domain", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "web-tool-"));
+  const config = { ...assignment, directory, clientGid: process.getgid!() };
+  const hooks: Record<string, Function> = {};
+  const name = "engram_personal_search";
+  let tool: any, service: any;
+  const agent = { workspace: directory, tools: { allow: [name, "read"] } };
+  const settings = { agents: { entries: { drafts: agent } }, plugins: { entries: {
+    "engram-context-delivery": { hooks: { allowConversationAccess: true, allowPromptInjection: true } }
+  } } };
+  registerPersonal({
+    runtime: { config: { current: () => settings } },
+    registerService(s: unknown) { service = s; },
+    registerTool(t: unknown) { tool = t; },
+    on(k: string, f: Function) { hooks[k] = f; },
+  }, config);
+  const post = async (path:string, data:unknown) => {
+    const response = await Bun.fetch("http://localhost/v1/" + path, { unix: join(directory, "memory.sock"),
+      method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify(data) });
+    expect(await response.json()).toMatchObject({state:"ready"});
+  };
+  try {
+    await expect(service.start()).rejects.toThrow("search-only");
+    agent.tools.allow = [name];
+    await service.start();
+    const [a,b] = [fixture("a"),fixture("b")];
+    const run = async (chat:typeof a,text:string) => {
+      const turn = {runId:randomUUID(),text};
+      await post("register",chat.input);
+      await post("status",{...chat.ctx,turn});
+      const ctx = {...chat.ctx,runId:turn.runId,toolCallId:randomUUID(),assertInvocationCurrent(){}};
+      expect(hooks.before_tool_call({toolName:name},ctx).block).toBe(true);
+      expect(hooks.before_prompt_build({},ctx).toolsAllow).toEqual([name]);
+      expect(hooks.before_tool_call({toolName:"read"},ctx).block).toBe(true);
+      return ctx;
+    };
+    const ca = await run(a, "Remember: mint");
+    const cb = await run(b, "Remember: lemon");
+    const search = tool.create(ca);
+    const execute = (q: string) => search.execute(ca.toolCallId,{query:q});
+    expect(tool.create({...ca,agentId:"other"})).toBeNull();
+    await expect(execute("mint")).rejects.toThrow(InvalidBinding);
+    hooks.before_tool_call({toolName:name},ca);
+    expect((await execute("mint")).content[0].text).toBe('["mint"]');
+    hooks.before_tool_call({toolName:name},ca);
+    expect((await execute("lemon")).content[0].text).toBe('[]');
+    hooks.before_tool_call({toolName:name},cb);
+    await expect(search.execute(cb.toolCallId,{query:"lemon"})).rejects.toThrow(InvalidBinding);
+    hooks.before_tool_call({toolName:name},ca);
+    hooks.agent_end({},ca);
+    await expect(execute("mint")).rejects.toThrow(InvalidBinding);
+  } finally { await service.stop(); rmSync(directory,{recursive:true,force:true}); }
 });

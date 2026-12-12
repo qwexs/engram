@@ -410,6 +410,8 @@ signals or enable materialization merely because the base OLL starts active.
 
 Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 
+For employee dashboard sessions without Telegram use [web personal domains](references/web-personal-domains.md). This is a separate, opt-in mode of context delivery. Never create a peer-direct route or delegate dashboard notes to a shared workspace search.
+
 ### Domain Types
 
 | Type | Binding | Use case |

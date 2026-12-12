@@ -2,8 +2,9 @@
 
 Enable this opt-in mode of Engram Context Delivery for a dedicated **non-default**
 dashboard agent with its own empty workspace. The agent has no channel bindings,
-tools (`tools.deny: ["*"]`), external delivery, shared memory files, or other
-context providers. Audit the effective tool policy and automatic workspace hooks
+external delivery, shared memory files, or other
+context providers. Its only allowed tool is `tools.allow: ["engram_personal_search"]`.
+The tool uses the host invocation, never an employee ID passed by the model. Audit the effective tool policy and automatic workspace hooks
 before granting access. Never reuse a Telegram or project agent.
 
 The web service authenticates an OIDC user, checks space membership, creates an
@@ -76,6 +77,6 @@ The runtime sessionId is a UUID v4.
 Run `bun test src/web-personal src/context-delivery`. Before enabling employees,
 verify the deployed Gateway exposes the run ID, the service sees the socket,
 and two test employees each recall their own distinct note in a second chat.
-Check cross-user denial, ordinary input, stale IDs, restart and disabled tools.
+Check cross-user denial, ordinary input, stale IDs, restart and denial of other tools.
 A ready response alone does not establish host compatibility. To disable, remove
 the web assignment and socket setting before disabling the Gateway integration.

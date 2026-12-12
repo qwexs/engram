@@ -127,6 +127,8 @@ KG v3 — слой долговременных утверждений, а не 
 | `dev-project` | KG entity | инженерная работа и запускаемые субагенты |
 | `cron-task` | schedule | фоновые воркеры с durable state |
 
+Для веб-чатов без Telegram предусмотрены [личные домены](references/web-personal-domains.md). Чаты сотрудника используют его заметки и сохраняют отдельные истории.
+
 Topic-домены хранят `decisions.md`, `status.md` и `changelog.md`. Domain-контекст подключается при bootstrap, а не копируется в каждый промпт и не открывается соседним проектам.
 
 В уже подключённом проектном workspace создание topic-domain — одна возобновляемая операция: вместе проверяются запись в registry, host route, точные QMD-коллекции и binding Memory Worker.

@@ -108,13 +108,14 @@ export class PersonalStore {
       .get(r.sessionKey, messageId)?.body !== body) throw new InvalidBinding();
   }
 
-  search(r: Runtime, question: string) {
+  search(r: Runtime, question: string, includeRecent = true) {
     const domain = this.bound(r);
     const words = question.slice(0, 2048).match(/[\p{L}\p{N}]{3,48}/gu)?.slice(0, 16);
     const select = "SELECT n.body FROM notes n JOIN sessions s ON n.origin=s.key ";
     const matches = words ? this.db.prepare(select + `JOIN terms t ON t.rowid=n.id
       WHERE s.domain=? AND terms MATCH ? ORDER BY n.id DESC LIMIT 4`)
       .all(domain, words.map(w => '"' + w + '"').join(" OR ")) : [];
+    if (!includeRecent) return matches.map(row => String(row.body));
     const recent = this.db.prepare(select + "WHERE s.domain=? ORDER BY n.id DESC LIMIT 3").all(domain);
     return [...new Set([...matches, ...recent].map(row => String(row.body)))].slice(0, 5);
   }

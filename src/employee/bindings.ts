@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 export type Assignment = { spaceId: string; agentId: string };
@@ -20,6 +20,15 @@ const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(p
 const fields = (data: unknown, keys: string[]) => !!data && typeof data === "object" &&
   Object.keys(data).length === keys.length && keys.every(k => Object.hasOwn(data, k));
 const identityKeys = ["spaceId", "agentId", "subject", "sessionKey", "provider"];
+
+// Only the dedicated dashboard profile opts in. A stopped Worker must not
+// take over maintenance for explicit notes.
+export function employeeWorkerEnabled(workspace: string) {
+  try {
+    const profile = JSON.parse(readFileSync(join(workspace, "memory-state/memory-observation/projection.json"), "utf8"));
+    return profile.enabled === true && typeof profile.employeeBindings === "string" && isAbsolute(profile.employeeBindings);
+  } catch { return false; }
+}
 
 export class InvalidBinding extends Error {}
 

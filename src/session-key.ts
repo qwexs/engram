@@ -77,3 +77,15 @@ export function parseAccountDirectKey(key: string) {
   const match = /^agent:([A-Za-z0-9._-]+):telegram:([A-Za-z0-9_][A-Za-z0-9_-]*):direct:([1-9][0-9]*)$/.exec(key);
   return match ? { agentId: match[1]!, accountId: match[2]!, chatId: match[3]! } : null;
 }
+
+/** A dashboard turn keeps the native chat key in its evidence and receipts.
+ * Only its daily note is shared with the employee's other dashboard chats. */
+export function dailyNotePartition(scope: { workspaceId: string; runtimeSessionKey: string; scopeId: string }) {
+  const split = splitCanonicalSessionKey(scope.runtimeSessionKey);
+  if (!split || !scope.runtimeSessionKey.startsWith("agent:" + scope.workspaceId + ":dashboard:")
+    || !scope.scopeId.startsWith("employee:")) return split;
+  const domain = scope.scopeId.slice("employee:".length);
+  return split.agentId === scope.workspaceId && /^employee-[a-f0-9]{64}$/.test(domain)
+    && /^agent:[a-z0-9_-]+:dashboard:[a-f0-9-]{36}$/i.test(scope.runtimeSessionKey)
+    ? { agentId: split.agentId, sessionKey: domain } : null;
+}

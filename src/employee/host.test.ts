@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, unlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,12 +54,13 @@ test("dedicated employee agent permits no extra tools or provider overrides", ()
   }
 });
 
-test("private admission needs actual readiness; prompt delivery cannot capture, replay or switch an employee", async () => {
+test("personal admission works without QMD; prompt delivery cannot capture, replay or switch an employee", async () => {
   const directory = mkdtempSync(join(tmpdir(), "admission-"));
   const cfg = {...config, directory, clientGid:process.getgid!(), root:directory, bun:process.execPath};
   const hooks:Record<string, Function>={};
-  let service:any, ready=false;
+  let service:any;
   const actions:string[]=[];
+  const attempts:string[]=[];
   const entry={workspace:directory,tools:{deny:["*"]}};
   const deliver=registerEmployeeHost({
     runtime:{config:{current:()=>({agents:{entries:{drafts:entry}},plugins:{
@@ -68,9 +69,12 @@ test("private admission needs actual readiness; prompt delivery cannot capture, 
     registerService(s:unknown){ service=s; },
     on(k:string,f:Function){ hooks[k]=f; },
   },cfg,async (_cfg,_workspace,r)=>{
-    if(!ready) throw Error();
+    if (r.action==="observe") {
+      attempts.push(r.completedAt);
+      if (attempts.length===1) throw Error("acknowledgement lost");
+    }
     actions.push(r.action);
-    return r.action==="check" ? "ready" : r.action==="capture" ? "saved" : "domain";
+    return r.action==="capture" ? "saved" : "domain";
   });
   const post=async(path:string,body:unknown)=>{
     const res=await fetch("http://localhost/v1/"+path,{unix:directory+"/memory.sock",method:"POST",
@@ -84,14 +88,16 @@ test("private admission needs actual readiness; prompt delivery cannot capture, 
     expect(hooks.before_tool_call({}, {sessionKey:a.ctx.sessionKey}).block).toBe(true);
     expect(hooks.before_tool_call({}, {agentId:"other",sessionKey:"agent:other:main"})).toBeUndefined();
     expect((await post("register",a.input)).code).toBe(503);
-    ready=true;
+    const name="employee-"+createHash("sha256").update(JSON.stringify([config.spaceId,"oidc",a.ctx.subject])).digest("hex");
+    mkdirSync(join(directory,"memory/domains",name),{recursive:true});
+    writeFileSync(join(directory,"memory/domains/registry.json"),JSON.stringify({domains:{[name]:{type:"employee",enabled:true,qmdCollections:[name]}}}));
     expect((await post("status",a.ctx)).state).toBe("conflict");
     expect((await post("register",a.input)).state).toBe("ready");
     const turn={runId:randomUUID(),text:"Запомни: факт"};
     expect((await post("status",{...a.ctx,turn})).runId).toBe(turn.runId);
     expect((await post("status",{...a.ctx,turn:{...turn,text:"replacement"}})).state).toBe("conflict");
     const ctx={...a.ctx,runId:turn.runId,workspaceDir:directory,trigger:"user"};
-    actions.length=0;
+    expect(actions).toEqual([]);
     for(const bad of [{trigger:"cron"},{runId:randomUUID()},{sessionId:randomUUID()},{workspaceDir:"/other"}]){
       await hooks.agent_turn_prepare({},{...ctx,...bad});
       expect((await deliver({...ctx,...bad})).prependContext).toContain("unavailable");
@@ -101,7 +107,24 @@ test("private admission needs actual readiness; prompt delivery cannot capture, 
     await Promise.all([1,2].map(()=>hooks.agent_turn_prepare({},ctx)));
     expect((await deliver(ctx)).prependContext).toContain("saved");
     expect(actions).toEqual(["recall","capture","recall"]);
-    hooks.agent_end({},ctx);
+    mkdirSync(join(directory,"memory-state/memory-observation"),{recursive:true});
+    const profile=join(directory,"memory-state/memory-observation/projection.json");
+    const messages=[{role:"user",content:turn.text},{role:"assistant",content:"OK"}];
+    await hooks.agent_end({success:true,messages},ctx);
+    expect(actions).not.toContain("observe");
+    for(const scenario of ["failed","stale","unprepared","disabled","success"]) {
+      writeFileSync(profile,JSON.stringify({enabled:scenario!=="disabled",employeeBindings:join(directory,"private/bindings.sqlite")}));
+      const success=scenario!=="failed";
+      const question={runId:randomUUID(),text:"Решили перенести планёрку на утро"};
+      await post("status",{...a.ctx,turn:question});
+      messages[0]!.content=scenario==="stale" ? "previous question" : question.text;
+      const run={...ctx,runId:question.runId};
+      if(scenario!=="unprepared") await hooks.agent_turn_prepare({},run);
+      await hooks.agent_end({success,messages},{...run,workspaceDir:undefined});
+      await hooks.agent_end({success,messages},run);
+    }
+    expect(actions.filter(a=>a==="observe")).toHaveLength(1);
+    expect(attempts).toEqual([attempts[0],attempts[0]]);
     expect((await deliver(ctx)).prependContext).toContain("unavailable");
   } finally { await service.stop(); rmSync(directory,{recursive:true,force:true}); }
 });
@@ -123,6 +146,10 @@ test("workspace preflight rejects a redirected or archived employee collection",
     writeFileSync(join(qmd,"index.yaml"),JSON.stringify({collections:{[domain]:{path:root,pattern:"*.md"}}}));
     expect(()=>checkWorkspace(workspace,scope)).toThrow();
     writeFileSync(join(qmd,"index.sqlite"),"");
+    expect(checkWorkspace(workspace,scope)).toContain("Domain: "+domain);
+    const other="employee-"+"b".repeat(64);
+    writeFileSync(join(workspace,"engram.json"),JSON.stringify({workspace:{id:"drafts"},qmd:{localIndex:true,collections:[domain,other]}}));
+    writeFileSync(join(qmd,"index.yaml"),JSON.stringify({collections:{[domain]:{path:root,pattern:"*.md"},[other]:{path:join(workspace,"missing"),pattern:"*.md"}}}));
     expect(checkWorkspace(workspace,scope)).toContain("Domain: "+domain);
     unlinkSync(join(qmd,"index.sqlite"));
     symlinkSync(join(dir,"agents.md"),join(qmd,"index.sqlite"));

@@ -32,8 +32,9 @@ does not store notes, prompts or search data. Preserve it across restarts.
   input. It must match the ensuing user run. Staged input expires after three
   minutes or on completion. Missing evidence cannot read or save notes.
 - Require ready, bootstrapAllowed and matching session and run identities.
-  A conflict or unavailable index never grants access. Never replay a send
-  solely because a receipt is missing.
+  A conflict blocks the send. Registration and turn admission check the active
+  employee domain independently of QMD. An unavailable index degrades recall.
+  Never replay a send solely because a receipt is missing.
 
 ## Setup and verification
 
@@ -65,8 +66,8 @@ adapter. Its employee caller policy narrows workspace permissions. Verify
 every result path and reject the whole result on mismatch. The ordinary
 operator CLI has no new privilege flag. The default here is local BM25
 keyword retrieval. No embedding or remote reranking is enabled. QMD ranks
-documents. Within its top four hits, deliver up to four whole Learnings
-records containing all query tokens, newest first. This limits unrelated
+documents. Within its top four hits, deliver up to four whole records
+from Learnings, Decisions and Events containing all query tokens, newest first. This limits unrelated
 context from the same daily file. It cannot guarantee the latest fact
 across dates absent from the QMD results.
 
@@ -74,9 +75,43 @@ A single short fact after “Remember:” or “Запомни:” in a verified
 turn goes to the standard daily writer, Learnings section, under
 `memory/agent-<agentId>/<domain>/`. The source run identifies retries.
 Capture runs during agent_turn_prepare and may survive a failed generation.
-The standard workspace maintenance adapter updates the local index. On
-failed update the next admission retries indexing without re-appending.
 Prompt delivery only reads domain context and scoped retrieval results.
+Without a Worker, an explicit save also tries a local QMD update.
+
+## Automatic decisions and events
+
+One existing Memory Worker can process ordinary completed turns from all
+employees of the assigned dashboard agent. Install the matching release
+including src, scripts, integrations, bin, schemas and contracts. Use the same
+Bun version to build the Node bundle and to run the Worker. After the socket
+service has created its bindings database, prepare the workspace once.
+
+```sh
+bun --no-env-file scripts/prepare-employee-workspace.ts --worker "$WORKSPACE" \
+  "$SOCKET_DIR/private/bindings.sqlite" "$PLUGIN_DIR/index.js" "$PROVIDER_MODEL" "$APPROVER"
+bun --no-env-file scripts/memory-observation-batch-worker.ts --workspace "$WORKSPACE" --summary
+```
+
+Use a Gateway model supporting medium reasoning (high for openai/gpt-6-luna).
+Set ENGRAM_TZ consistently with the daily writer. The first command refuses
+to overwrite a profile. Schedule the second command with the existing
+workspace scheduler, with OpenClaw and QMD on PATH. It runs one pass.
+A new chat joins through its existing registration. No per-chat schedule
+or static list of keys is required.
+
+After a successful prepared text turn, agent_end submits the original
+question and final reply to the standard observation ledger. An explicit
+save bypasses this step. The hook retries a lost acknowledgement once with
+the same completion time. A Gateway restart before admission, expiration
+of the three-minute handoff or two failed attempts can leave a turn out
+of memory. Check the warning log. No transcript replay is performed.
+
+The batch evaluator selects decisions and events after the normal inactivity
+window (five minutes by default). A skip is valid. Evidence and receipts keep
+the source session key. Only the daily file destination uses the employee
+domain. The Worker retries pending QMD updates even on an idle pass. Recall
+can lag behind a successful write. To pause, stop scheduling and disable
+the employee projection. Keep the existing ledger and session registrations.
 
 Test two employees with two chats each, disjoint facts, revoked access, mismatched
 runtime and missing index. Check retrieval again after restart and confirm the

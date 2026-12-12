@@ -1,6 +1,8 @@
+import { DatabaseSync } from "node:sqlite";
+import { resolveExactDomainBinding } from "../context-delivery/domain-source.ts";
 import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { assertTopicDomainRegistry, validTopicBinding, type TopicDomainBinding } from "./topic-bindings.ts";
@@ -47,6 +49,8 @@ export type MemoryObservationProjectionV1 = {
   enabled: boolean;
   mode: "shadow" | "canary";
   bindings: MemoryObservationBindingV1[];
+  /** Dashboard chats already have immutable server-verified session bindings. */
+  employeeBindings?: string;
   pluginDigest: `sha256:${string}`;
   inference: {
     provider: string;
@@ -234,7 +238,11 @@ export function resolveMemoryObservationProjection(options: {
     || projection.enabled !== true
     || !["shadow", "canary"].includes(projection.mode)
     || !Array.isArray(projection.bindings)
-    || projection.bindings.length < 1
+    || (projection.employeeBindings === undefined ? projection.bindings.length < 1 :
+      projection.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3 || projection.bindings.length !== 0
+      || typeof projection.employeeBindings !== "string" || !isAbsolute(projection.employeeBindings)
+      || projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron"
+      || !projection.captureOwnership || projection.consumers?.dailyNote?.qmdBinding !== undefined)
     || projection.bindings.length > 20
     || projection.bindings.some((binding) => !validBinding(binding, projection.schema))
     || new Set(projection.bindings.map((binding) => binding.runtimeSessionKey)).size !== projection.bindings.length
@@ -263,7 +271,7 @@ export function resolveMemoryObservationProjection(options: {
         || "collection" in projection.consumers.dailyNote.qmdBinding))
     || (projection.mode === "canary"
       && (!projection.consumers
-        || (!supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1)
+        || (!projection.employeeBindings && !supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1)
         || Object.keys(projection.consumers).length !== 1
         || !validDailyNoteCanary(projection.consumers.dailyNote)
         || (projection.captureOwnership !== undefined
@@ -313,8 +321,28 @@ export function supportsExactBindingSet(schema: unknown): boolean {
 export function memoryObservationBinding(
   projection: MemoryObservationProjectionV1,
   runtimeSessionKey: string,
+  workspace?: string,
 ): MemoryObservationBindingV1 | null {
   if (!projection.enabled || !["shadow", "canary"].includes(projection.mode)) return null;
+  if (projection.employeeBindings) {
+    // Dashboard UUIDs have no embedded employee identity. Reuse the immutable
+    // session registration for admission, processing and receipt verification.
+    const agentId = projection.workspaceId;
+    if (!runtimeSessionKey.startsWith("agent:" + agentId + ":dashboard:")) return null;
+    const db = new DatabaseSync(projection.employeeBindings, { readOnly: true });
+    try {
+      const domain = db.prepare("SELECT domain FROM sessions WHERE key=?").get(runtimeSessionKey)?.domain;
+      if (typeof domain !== "string" || !/^employee-[a-f0-9]{64}$/.test(domain)) return null;
+      if (workspace) {
+        const scope = { kind:"employee" as const, agentId, sessionKey:runtimeSessionKey, domain };
+        const dir = join(workspace, "memory", "agent-" + agentId, domain);
+        if (!existsSync(dir) || realpathSync(dir) !== dir || !existsSync(join(workspace, "memory/domains", domain))
+          || !resolveExactDomainBinding({workspace, workspaceId:agentId, scope})) return null;
+      }
+      return {runtimeSessionKey, scopeClass:"company", scopeId:"employee:" + domain,
+        requireOwner:true, allowedChannels:["openclaw"]};
+    } finally { db.close(); }
+  }
   // Exact authority wins independently of file order. A revoked exact route must
   // never be retried through the family selector by runtime callers.
   const binding = projection.bindings.find(candidate => candidate.runtimeSessionKey === runtimeSessionKey)
@@ -338,6 +366,6 @@ export function memoryObservationCaptureOwner(
 ): "observer" | "foreground" {
   const ownership = projection.captureOwnership;
   if (!projection.enabled || projection.mode !== "canary" || !ownership) return "foreground";
-  if ((!supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1) || !memoryObservationBinding(projection, runtimeSessionKey)) return "foreground";
+  if ((!projection.employeeBindings && !supportsExactBindingSet(projection.schema) && projection.bindings.length !== 1) || !memoryObservationBinding(projection, runtimeSessionKey)) return "foreground";
   return Date.parse(ownership.effectiveAfter) <= now.getTime() ? "observer" : "foreground";
 }

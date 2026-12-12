@@ -1,15 +1,17 @@
+import { employeeWorkerEnabled } from "./bindings.ts";
+import { admitEmployeeTurn } from "./observation.ts";
 import { rmSync, existsSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
 import { withDailyNoteLock } from "../daily-note-lock.ts";
 import { join } from "node:path";
 import { resolveDomainContextSource } from "../context-delivery/source-adapters.ts";
-import { extractUniqueH2Section, h3MarkdownRecords } from "../context-delivery/markdown-records.ts";
+import { extractUniqueH2Section, h3MarkdownRecords, completeMarkdownRecords } from "../context-delivery/markdown-records.ts";
 import { resolveQmdContext } from "../qmd/context.ts";
 import { searchEmployee } from "../qmd/employee.ts";
 import { runWorkspaceQmdMaintenance } from "../qmd/maintenance-adapter.ts";
 import type { EmployeeScope } from "../context-delivery/domain-source.ts";
 
 export type Request = { scope: EmployeeScope } & (
-  | { action: "check" }
+  | { action: "observe"; text: string; answer: string; runId: string; completedAt: string }
   | { action: "capture"; note: string; runId: string }
   | { action: "recall"; query: string }
 );
@@ -38,48 +40,46 @@ export function checkWorkspace(workspace: string, scope: EmployeeScope) {
     qmd.selector.kind === "local" && qmd.command.executable === "qmd" && !qmd.command.prefixArgs.length &&
     qmd.physicalIndex.path === physical && qmd.policy.ownedCollections.includes(domain));
   const index = Bun.YAML.parse(file(".qmd/index.yaml")) as {collections: Record<string, {path: string; pattern: string}>};
-  const owned = qmd.policy.ownedCollections;
-  requireScope(Object.keys(index.collections).length === owned.length);
-  for (const name of owned) {
-    const root = join(workspace, "memory", "agent-" + agentId, name);
-    const collection = index.collections[name];
-    requireScope(/^employee-[a-f0-9]{64}$/.test(name) && collection?.path === root &&
-      collection.pattern === "*.md" && Object.keys(collection).length === 2 && realpathSync(root) === root);
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.name.endsWith(".md")) continue;
-      requireScope(entry.isFile() && statSync(join(root, entry.name)).nlink === 1);
-    }
+  const root = join(workspace, "memory", "agent-" + agentId, domain);
+  const collection = index.collections[domain];
+  requireScope(collection?.path === root && collection.pattern === "*.md" &&
+    Object.keys(collection).length === 2 && realpathSync(root) === root);
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.name.endsWith(".md")) requireScope(entry.isFile() && statSync(join(root, entry.name)).nlink === 1);
   }
   const outcome = resolveDomainContextSource({ workspace, workspaceId: agentId, scope, maxRenderedBytes: 4096 });
   if (outcome.status !== "selected") throw Error("Inactive employee domain");
   return outcome.block.content;
 }
 
+// Drain writer markers in the background. A failed update keeps them for
+// the next worker tick, including after a crash between append and index.
+export async function refreshEmployeeIndex(workspace: string, agentId: string, domains?: string[]) {
+  const base = join(workspace, "memory", "agent-" + agentId);
+  const pending: string[] = [];
+  for (const domain of domains ?? readdirSync(base)) {
+    if (!/^employee-[a-f0-9]{64}$/.test(domain)) continue;
+    const local = join(base, domain);
+    if (!existsSync(local) || realpathSync(local) !== local || !statSync(local).isDirectory()) continue;
+    for (const name of readdirSync(local)) {
+      if (!/^\.pending-\d{4}-\d{2}-\d{2}-[0-9a-f-]{36}$/i.test(name)) continue;
+      withDailyNoteLock(join(local, name.slice(9, 19) + ".md"), () => {}, { waitMs: 500 });
+      pending.push(join(local,name));
+    }
+  }
+  if (!pending.length) return true;
+  const result = await runWorkspaceQmdMaintenance({ workspace, skipEmbed:true, timeoutMs:domains ? 4000 : 60000 });
+  if (result.status !== "ok") return false;
+  for (const path of pending) rmSync(path, {force:true});
+  return true;
+}
+
 export async function employeeMemory(workspace: string, request: Request) {
+  if (request.action === "observe") return admitEmployeeTurn(workspace, request);
   const { scope } = request;
   const { domain, sessionKey, agentId } = scope;
   const context = checkWorkspace(workspace, scope);
-  // A failed update must not leave the old readiness marker as the only
-  // proof. The next admission retries maintenance, never the note append.
   const local = join(workspace, "memory", "agent-" + agentId, domain);
-  const refresh = async () => {
-    const markers = readdirSync(local).filter(name => /^\.pending-\d{4}-\d{2}-\d{2}-[0-9a-f-]{36}$/i.test(name));
-    if (!markers.length) return true;
-    for (const name of markers) {
-      withDailyNoteLock(join(local, name.slice(9, 19) + ".md"), () => {}, { waitMs: 500 });
-    }
-    const result = await runWorkspaceQmdMaintenance({ workspace, skipEmbed: true, timeoutMs: 4000 });
-    if (result.status !== "ok") return false;
-    for (const name of markers) rmSync(join(local, name), { force: true });
-    return true;
-  };
-  if (request.action === "check") {
-    requireScope(await refresh());
-    const marker = "scope" + domain.slice(9);
-    const hits = await searchEmployee(workspace, sessionKey, domain, marker);
-    requireScope(hits.some(hit => hit.file.endsWith("/scope.md") && hit.snippet.includes(marker)));
-    return "ready";
-  }
   if (request.action === "capture") {
     const note = request.note;
     requireScope(note && note.length <= 2048 && !/[\r\n\0]/.test(note) && !note.startsWith("-") &&
@@ -89,7 +89,8 @@ export async function employeeMemory(workspace: string, request: Request) {
       "--text", note, "--source-run", request.runId],
       { cwd: workspace, stdout: "ignore", stderr: "ignore" });
     requireScope(await append.exited === 0);
-    return await refresh() ? "saved" : "saved; search index not updated";
+    if (employeeWorkerEnabled(workspace)) return "saved; indexing pending";
+    return await refreshEmployeeIndex(workspace, agentId, [domain]) ? "saved" : "saved; search index not updated";
   }
   const hits = request.query ? await searchEmployee(workspace, sessionKey, domain, request.query) : [];
   const notes = selectedLearnings(local, request.query, hits);
@@ -98,7 +99,7 @@ export async function employeeMemory(workspace: string, request: Request) {
 
 export function selectedLearnings(local: string, query: string, hits: { file: string }[]) {
   // QMD ranks documents. Its single snippet can end before a later
-  // correction in the same file. Deliver whole Learnings records exclusively
+  // correction in the same file. Deliver whole records exclusively
   // from ranked, verified daily files, without adjacent unrelated entries.
   const notes: string[] = [];
   const terms = query.toLowerCase().split(" ");
@@ -110,10 +111,15 @@ export function selectedLearnings(local: string, query: string, hits: { file: st
     requireScope(/^\d{4}-\d{2}-\d{2}\.md$/.test(file));
     const path = join(local, file);
     requireScope(realpathSync(path) === path && statSync(path).nlink === 1 && statSync(path).size <= 2_000_000);
-    const section = extractUniqueH2Section(readFileSync(path, "utf8"), "Learnings");
-    for (const record of h3MarkdownRecords(section).reverse()) {
+    const markdown = readFileSync(path, "utf8");
+    const records = h3MarkdownRecords(extractUniqueH2Section(markdown, "Learnings")).reverse();
+    for (const heading of ["Decisions","Events"]) {
+      const section = extractUniqueH2Section(markdown, heading).replace(/^<!-- engram-entry:sha256:[a-f0-9]{64} -->$/gm, "");
+      records.push(...completeMarkdownRecords(section).reverse());
+    }
+    for (const record of records) {
       if (notes.length === 4) break;
-      const body: string[] = record.slice(record.indexOf("\n") + 1).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+      const body: string[] = (record.startsWith("### ") ? record.slice(record.indexOf("\n") + 1) : record).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
       if (terms.every(term => body.includes(term)) && Buffer.byteLength(record) <= 4608) notes.push(record);
     }
   }

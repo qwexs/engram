@@ -150,7 +150,11 @@ export function registerEmployeeHost(api: any, config: WebConfig, execute = invo
           || (event.runId && event.runId !== ctx.runId) || !Array.isArray(event.messages)
           || !employeeWorkerEnabled(workspace)) return;
       const last = event.messages.at(-1);
-      const user = event.messages.at(-2);
+      // OpenClaw can insert custom context between the user and the reply.
+      // Stop at the first other role so we cannot pair across turns or tools.
+      let index = event.messages.length - 2;
+      while (event.messages[index]?.role === "custom") index--;
+      const user = event.messages[index];
       if (last?.role !== "assistant" || (last.phase && last.phase !== "final")
           || (last.stopReason && last.stopReason !== "stop") || last.errorMessage
           || user?.role !== "user" || !extractText(user, 131072).endsWith(item.text.trim())) return;

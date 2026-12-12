@@ -70,6 +70,8 @@ test("personal admission works without QMD; prompt delivery cannot capture, repl
     on(k:string,f:Function){ hooks[k]=f; },
   },cfg,async (_cfg,_workspace,r)=>{
     if (r.action==="observe") {
+      expect(r.text).toBe("Решили перенести планёрку на утро");
+      expect(r.answer).toBe("OK");
       attempts.push(r.completedAt);
       if (attempts.length===1) throw Error("acknowledgement lost");
     }
@@ -112,7 +114,7 @@ test("personal admission works without QMD; prompt delivery cannot capture, repl
     const messages=[{role:"user",content:turn.text},{role:"assistant",content:"OK"}];
     await hooks.agent_end({success:true,messages},ctx);
     expect(actions).not.toContain("observe");
-    for(const scenario of ["failed","stale","unprepared","disabled","success"]) {
+    for(const scenario of ["failed","stale","unprepared","disabled","tool","another-user","custom","success"]) {
       writeFileSync(profile,JSON.stringify({enabled:scenario!=="disabled",employeeBindings:join(directory,"private/bindings.sqlite")}));
       const success=scenario!=="failed";
       const question={runId:randomUUID(),text:"Решили перенести планёрку на утро"};
@@ -120,11 +122,17 @@ test("personal admission works without QMD; prompt delivery cannot capture, repl
       messages[0]!.content=scenario==="stale" ? "previous question" : question.text;
       const run={...ctx,runId:question.runId};
       if(scenario!=="unprepared") await hooks.agent_turn_prepare({},run);
-      await hooks.agent_end({success,messages},{...run,workspaceDir:undefined});
+      const between = scenario === "custom" ? [{role:"custom",content:"internal context"}]
+        : scenario === "tool" ? [{role:"tool",content:"result"}]
+        : scenario === "another-user" ? [{role:"user", content:"unrelated"}, {role:"custom",content:question.text}]
+        : [];
+      const snapshot = [messages[0], ...between, messages[1]];
+      await hooks.agent_end({success,messages:snapshot},{...run,workspaceDir:undefined});
       await hooks.agent_end({success,messages},run);
     }
-    expect(actions.filter(a=>a==="observe")).toHaveLength(1);
-    expect(attempts).toEqual([attempts[0],attempts[0]]);
+    expect(actions.filter(a=>a==="observe")).toHaveLength(2);
+    expect(attempts).toHaveLength(3);
+    expect(attempts[1]).toBe(attempts[0]);
     expect((await deliver(ctx)).prependContext).toContain("unavailable");
   } finally { await service.stop(); rmSync(directory,{recursive:true,force:true}); }
 });

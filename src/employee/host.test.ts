@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { explicitNote, registerEmployeeHost, searchTerms } from "./host.ts";
 import { EmployeeBindings } from "./bindings.ts";
-import { checkWorkspace } from "./memory.ts";
+import { checkWorkspace, selectedLearnings } from "./memory.ts";
 
 const config = { spaceId: "company", agentId: "drafts" };
 const fixture = (who: string) => {
@@ -138,4 +138,14 @@ test("daily writer deduplicates the actual source run under its lock", () => {
     expect(readdirSync(join(path,"..")).filter(name=>name.endsWith(run))).toHaveLength(1);
     expect(readFileSync(path,"utf8").match(/cobalt/g)).toHaveLength(1);
   }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test("one QMD hit delivers the latest matching correction and excludes unrelated records", () => {
+  const dir=mkdtempSync(join(tmpdir(),"employee-records-"));
+  try {
+    const day="2026-01-01.md";
+    writeFileSync(join(dir,day),"## Learnings\n### 01\n- код 42\n### 02\n- другое\n### 03\n- код 45\n## Next\n- код 50");
+    expect(selectedLearnings(dir,"код",[])).toEqual([]);
+    expect(selectedLearnings(dir,"код",[{file:"qmd://example/"+day}])).toEqual(["### 03\n- код 45","### 01\n- код 42"]);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });

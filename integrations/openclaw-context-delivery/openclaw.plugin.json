@@ -8,6 +8,19 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "webPersonal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agentId", "spaceId", "directory", "clientGid"],
+        "properties": {
+          "only": { "type": "boolean" },
+          "agentId": { "type": "string" },
+          "spaceId": { "type": "string" },
+          "directory": { "type": "string" },
+          "clientGid": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
   }
 }

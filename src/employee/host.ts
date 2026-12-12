@@ -22,7 +22,7 @@ export function searchTerms(text: string) {
   // QMD BM25 requires every term. Drop common question words, never pass
   // option tokens or the full prompt to a command line.
   const words = text.slice(0, 512).match(/[\p{L}\p{N}]+/gu) ?? [];
-  return words.filter(word => !/^(?:вспомни|найди|покажи|како[ей]|какая|какие|что|как|мо[еёяи]|меня|мой|только|сохран[её]нное|назови|напиши|мне|пожалуйста|what|is|my|the|was|remember|find|please|tell)$/iu.test(word)).slice(0, 8).join(" ");
+  return words.filter(word => !/^(?:вспомни|найди|покажи|како[ей]|какая|какие|что|как|мо[еёяи]|меня|мой|только|последн(?:яя|ий|ее|ие)|latest|last|сохран[её]нное|назови|напиши|мне|пожалуйста|what|is|my|the|was|remember|find|please|tell)$/iu.test(word)).slice(0, 8).join(" ");
 }
 
 export function invoke(config: WebConfig, workspace: string, input: Request): Promise<string> {

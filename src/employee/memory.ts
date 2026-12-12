@@ -102,7 +102,9 @@ export function selectedLearnings(local: string, query: string, hits: { file: st
   // from ranked, verified daily files, without adjacent unrelated entries.
   const notes: string[] = [];
   const terms = query.toLowerCase().split(" ");
-  for (const hit of hits) {
+  // File names are validated ISO dates. Rank corrections by day, even
+  // when an older file contains the same term more often.
+  for (const hit of [...hits].sort((a, b) => b.file.localeCompare(a.file))) {
     if (hit.file.endsWith("/scope.md")) continue;
     const file = hit.file.slice(hit.file.lastIndexOf("/") + 1);
     requireScope(/^\d{4}-\d{2}-\d{2}\.md$/.test(file));
@@ -111,7 +113,7 @@ export function selectedLearnings(local: string, query: string, hits: { file: st
     const section = extractUniqueH2Section(readFileSync(path, "utf8"), "Learnings");
     for (const record of h3MarkdownRecords(section).reverse()) {
       if (notes.length === 4) break;
-      const body = record.slice(record.indexOf("\n") + 1).toLowerCase();
+      const body: string[] = record.slice(record.indexOf("\n") + 1).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
       if (terms.every(term => body.includes(term)) && Buffer.byteLength(record) <= 4608) notes.push(record);
     }
   }

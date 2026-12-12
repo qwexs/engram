@@ -60,7 +60,11 @@ The CLI router receives `qmd search` and one exact collection from the trusted
 adapter. Its employee caller policy narrows workspace permissions. Verify
 every result path and reject the whole result on mismatch. The ordinary
 operator CLI has no new privilege flag. The default here is local BM25
-keyword retrieval. No embedding or remote reranking is enabled.
+keyword retrieval. No embedding or remote reranking is enabled. QMD ranks
+documents. Within its top four hits, deliver up to four whole Learnings
+records containing all query tokens, newest first. This limits unrelated
+context from the same daily file. It cannot guarantee the latest fact
+across dates absent from the QMD results.
 
 A single short fact after “Remember:” or “Запомни:” in a verified user
 turn goes to the standard daily writer, Learnings section, under

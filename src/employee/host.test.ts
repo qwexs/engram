@@ -22,6 +22,7 @@ test("personal notes are explicit, bounded and never silently truncated", () => 
   expect(explicitNote("Запомни как пример")).toBeUndefined();
   for (const ambiguous of ["", "один\nдва", "факт. Ответь коротко.", "x".repeat(2049), "--session", "<!-- receipt -->"])
     expect(explicitNote("Запомни: " + ambiguous)).toBe("");
+  expect(searchTerms("Какое моё последнее кодовое слово?")).toBe("кодовое слово");
   expect(searchTerms("Вспомни код 42")).toBe("код 42");
   expect(searchTerms("Какое моё учебное кодовое слово?")).toBe("учебное кодовое слово");
 });
@@ -145,6 +146,10 @@ test("one QMD hit delivers the latest matching correction and excludes unrelated
   try {
     const day="2026-01-01.md";
     writeFileSync(join(dir,day),"## Learnings\n### 01\n- код 42\n### 02\n- другое\n### 03\n- код 45\n## Next\n- код 50");
+    writeFileSync(join(dir,"2026-01-02.md"),"## Learnings\n### 04\n- код 77\n### 05\n- код 420");
+    const hits=[{file:"qmd://example/"+day},{file:"qmd://example/2026-01-02.md"}];
+    expect(selectedLearnings(dir,"код",hits)[0]).toBe("### 05\n- код 420");
+    expect(selectedLearnings(dir,"код 42",hits)).toEqual(["### 01\n- код 42"]);
     expect(selectedLearnings(dir,"код",[])).toEqual([]);
     expect(selectedLearnings(dir,"код",[{file:"qmd://example/"+day}])).toEqual(["### 03\n- код 45","### 01\n- код 42"]);
   } finally { rmSync(dir,{recursive:true,force:true}); }

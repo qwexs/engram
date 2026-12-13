@@ -202,7 +202,8 @@ function messageText(value: unknown, depth = 0): string[] {
   const object = row(value);
   if (!object) return [];
   const type = typeof object.type === "string" ? object.type : "";
-  if (["image", "image_url", "audio", "video", "file", "tool", "tool_result"].includes(type)) return [];
+  if (["image", "image_url", "audio", "video", "file", "tool", "tool_result",
+    "custom", "reasoning", "thinking", "toolCall", "tool_use", "function_call"].includes(type)) return [];
   const fragments: unknown[] = [];
   if (typeof object.text === "string") fragments.push(object.text);
   if (typeof object.output_text === "string") fragments.push(object.output_text);
@@ -644,7 +645,8 @@ export class OpenClawObservationRuntimeAdapter {
     const bound = this.runs.get(runId) ?? this.boundFromDurableRun(runId, runtimeSessionKey);
     if (!bound) return { status: "ignored", reason: "unbound_run" };
     try {
-      if (context.trigger !== "user" || event.success !== true || bound.runtimeSessionKey !== runtimeSessionKey) {
+      if (context.trigger !== "user" || event.success !== true || bound.runtimeSessionKey !== runtimeSessionKey
+        || (bound.sessionId && context.sessionId !== undefined && context.sessionId !== bound.sessionId)) {
         this.publishBoundGap(bound, "run_attached", event.success === true ? "identity_conflict" : "run_failed", now);
         return { status: "ignored", reason: event.success === true ? "runtime_identity_mismatch" : "run_failed" };
       }
@@ -698,29 +700,33 @@ export class OpenClawObservationRuntimeAdapter {
         this.publishBoundGap(bound, "run_attached", "identity_conflict", now);
         throw new RuntimeAdapterError("IDENTITY_CONFLICT", "terminal transcript source content changed after durable persistence");
       }
-      let assistantText = "";
-      let explicitFinal = false;
+      const finals = new Set<string>();
+      const unphased = new Set<string>();
       let toolPath = false;
       for (const value of messages.slice(sourceIndexes[0]!.index + 1)) {
         const message = row(value);
         // A queued/steered successor cannot supply this turn's outcome.
         if (message?.role === "user") break;
         if (message?.role !== "assistant") continue;
-        if (Array.isArray(message.content) && message.content.some((part: any) => ["toolCall", "tool_use", "function_call"].includes(part?.type))) toolPath = true;
-        // Explicit non-final phases are progress, even if they are the last
-        // text before a message-tool call. Tool arguments are not evidence.
-        const phase = message.phase ?? message.channel;
-        if (phase !== undefined && phase !== "final") continue;
-        // Current OpenClaw transcripts may omit a phase on the persisted
-        // terminal assistant record. Accept only the host-owned terminal bit
-        // bound to this exact run; an unphased adjacent assistant message is
-        // still not completion evidence.
         const metadata = row(message.__openclaw);
-        const persistedRunTerminal = phase === undefined && metadata?.runTerminal === true && metadata?.runId === runId;
+        if ([metadata?.runId, message.runId].some(id => id != null && id !== runId)) continue;
+        if (Array.isArray(message.content) && message.content.some(part =>
+          ["toolCall", "tool_use", "function_call"].includes(part?.type))) {
+          toolPath = true;
+          continue;
+        }
+        if (metadata?.runTerminal === false || message.stopReason === "aborted"
+          || [message.phase, message.channel].some(phase => phase != null && phase !== "final")) continue;
+        const terminal = message.phase === "final" || message.channel === "final"
+          || (metadata?.runTerminal === true && metadata.runId === runId);
         const text = extractText(message, 50_000);
-        if (text) { assistantText = text; explicitFinal = phase === "final" || persistedRunTerminal; }
+        if (text) (terminal ? finals : unphased).add(text);
       }
-      if (toolPath && !explicitFinal) assistantText = "";
+      // Never resolve a tie by transcript position. Retain the single unmarked
+      // reply used by ordinary providers, but never infer it after a tool call.
+      const explicitFinal = finals.size === 1;
+      const assistantText = explicitFinal ? [...finals][0]!
+        : !toolPath && !finals.size && unphased.size === 1 ? [...unphased][0]! : "";
       if (this.options.completionMirrorFeed && this.options.completionMirrorFeed.enabled !== false
         && !explicitFinal && (toolPath || !assistantText) && bound.sessionId) {
         const agentId = runtimeSessionKey.match(/^agent:([^:]+):/)?.[1];

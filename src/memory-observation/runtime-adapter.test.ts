@@ -1363,3 +1363,81 @@ test("episode candidates are sealed once and recovered without re-resolving newe
  expect(admitted[0]!.evidenceRefs).toContainEqual({kind:"message",ref:sessionKey+"#prior-message",digest:sha256("prior-evidence")});
  expect(second.reconcileCompleted()).toEqual({admitted:0,retained:0,terminal:0});
 });
+
+describe("E2: transcript correlation", () => {
+  const reply = (content: string, extra = {}) => ({ role: "assistant", content, ...extra });
+  const final = (text: string) => reply(text, { phase: "final" });
+  const custom = { role: "custom", content: "private runtime context" };
+  const progress = reply("working", { channel: "commentary" });
+  const call = { role: "assistant", content: [{ type: "toolCall", arguments: { text: "private" } }] };
+  const terminal = (runId: string) => reply("result", { __openclaw: { runTerminal: true, runId } });
+  const cases: [string, unknown[], string][] = [
+    ["several service rows and progress", [custom, custom, custom, progress, final("result")], "result"],
+    ["ordinary unphased final", [custom, progress, reply("result")], "result"],
+    ["tool followed by explicit final", [call, { role: "toolResult", content: "private" }, final("result")], "result"],
+    ["tool then unverified adjacent text", [call, reply("unverified")], ""],
+    ["host run terminal after tool", [call, terminal("run-1")], "result"],
+    ["successor before final", [progress, custom, { role: "user", content: "next" }, final("other")], ""],
+    ["foreign message run", [reply("other", {runId:"other", phase:"final"})], ""],
+    ["phase conflicts with commentary", [reply("progress", {phase:"final",channel:"commentary"})], ""],
+    ["foreign run without tools", [terminal("other")], ""],
+    ["foreign phased final", [call, reply("other", {phase: "final", __openclaw: {runId: "other"}})], ""],
+    ["nonterminal host bit", [reply("progress", {__openclaw: {runId: "run-1", runTerminal: false}})], ""],
+    ["ambiguous unphased replies", [reply("one"), custom, reply("two")], ""],
+    ["conflicting explicit finals", [final("one"), final("two")], ""],
+    ["duplicate final text", [final("result"), final("result")], "result"],
+    ["explicit final survives stray unphased text", [final("result"), reply("stray")], "result"],
+    ["verified tool outcome survives foreign tail", [call, terminal("run-1"), terminal("other")], "result"],
+    ["aborted assistant record", [reply("unfinished", { stopReason: "aborted" })], ""],
+    ["mixed tool request is not a final", [{ ...call, phase: "final", content: [{type:"text", text:"progress"}, ...call.content] }], ""],
+    ["private reasoning excluded", [{role:"assistant", phase:"final", content:[
+      {type:"reasoning", text:"private"}, {type:"text",text:"result"}]}], "result"],
+  ];
+  for (const [label, tail, expected] of cases) test(label, () => {
+    const admitted: TrustedCompletedTurn[] = [];
+    const runtime = adapter({admitted}), f = attach(runtime);
+    const event = {...f.endEvent, messages: [f.endEvent.messages[0], ...tail]};
+    expect(runtime.completeAgentEnd(event, f.runContext).status).toBe("admitted");
+    expect(runtime.completeAgentEnd(event, f.runContext).status).toBe("ignored");
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]!.redactedEvidence).toMatchObject({
+      source: {role:"user", text:f.endEvent.messages[0]!.content},
+      outcome: {role:"assistant", text:expected, ...(!expected ? {status:"unknown"} : {})},
+    });
+  });
+
+  test("different session instance cannot finalize the bound run", () => {
+    const admitted: TrustedCompletedTurn[] = [];
+    const runtime = adapter({admitted}), f = hookFixtures();
+    runtime.captureMessageReceived(f.receivedEvent, f.receivedContext);
+    runtime.adoptPersistedUser(f.persistedEvent, {sessionKey});
+    runtime.attachRun({}, {...f.runContext,sessionId:"A"});
+    expect(runtime.completeAgentEnd(f.endEvent,{...f.runContext,sessionId:"B"}).status).toBe("ignored");
+    expect(admitted).toHaveLength(0);
+  });
+
+  test("typed service context is not user speech", () => {
+    const admitted: TrustedCompletedTurn[] = [];
+    const runtime = adapter({admitted}), f = hookFixtures();
+    const message = {...f.persistedEvent.message, content:[
+      ...f.persistedEvent.message.content, {type:"custom",content:"service-only"}]};
+    runtime.captureMessageReceived(f.receivedEvent, f.receivedContext);
+    runtime.adoptPersistedUser({...f.persistedEvent, message}, {sessionKey});
+    runtime.attachRun({}, f.runContext);
+    runtime.completeAgentEnd({...f.endEvent,messages:[message, custom, final("result")]},f.runContext);
+    expect(admitted[0]!.redactedEvidence).toMatchObject({source:{text:f.endEvent.messages[0]!.content}});
+  });
+
+  for (const success of [true,false]) test("restart and replay, success=" + success, () => {
+    const root = workspace(), store = ledger(root);
+    const binding: RuntimeObservationBinding = {workspaceId:"fixture-main", scopeClass:"self",
+      scopeId:"telegram:100000001", requireOwner:true, allowedChannels:["telegram"],
+      admit:(turn, now)=>store.admit(turn, now)};
+    const options = {workspaceRoot:root, spoolRoot:join(root,"spool"), binding};
+    const f = attach(adapter(options));
+    const event = {...f.endEvent, success, messages:[f.endEvent.messages[0], custom, progress, final("result")]};
+    expect(adapter(options).completeAgentEnd(event,f.runContext).status).toBe(success ? "admitted" : "ignored");
+    expect(adapter(options).completeAgentEnd({...event,success:true},f.runContext).status).toBe("ignored");
+    expect(store.listQueue()).toHaveLength(success ? 1 : 0);
+  });
+});

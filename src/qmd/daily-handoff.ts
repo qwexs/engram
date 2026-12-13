@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
-  readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
+  readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { withDailyNoteLock } from "../daily-note-lock.ts";
@@ -46,6 +46,7 @@ export function publishDailyFile(path: string, value: string) {
 
 type Intent = {
   key: string; input: string; owner: string; session: string; day: string;
+  anonymous?: { pid: number; host: string; phase: "prepared" | "writing" };
   timestamp: string; index: string; bodyHash: string; length: number;
 };
 const paths = (workspace: string, key: string) => ({
@@ -67,7 +68,7 @@ function readIntent(path: string, key: string): Intent {
 
 export function prepareDaily(input: {
   workspace: string; owner: string; session: string; operationId: string; day: string;
-  payload: string; render: (timestamp: string) => string;
+  anonymous?: boolean; payload: string; render: (timestamp: string) => string;
 }) {
   const { workspace, owner, session, operationId, day } = input;
   check(typeof operationId === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(operationId), "invalid operation ID");
@@ -78,7 +79,8 @@ export function prepareDaily(input: {
   directory(dirname(pending));
   directory(dirname(done));
   return withDailyNoteLock(pending, () => {
-    // The only concurrent transition is pending -> done. Never overwrite a receipt.
+    check(!existsSync(join(base(workspace), "retired", key)), "retired operation");
+    // Never overwrite an existing receipt.
     if (existsSync(pending) || existsSync(done)) {
       let op: Intent;
       try { op = readIntent(pending, key); }
@@ -88,11 +90,12 @@ export function prepareDaily(input: {
     }
     const timestamp = new Date().toISOString();
     const body = input.render(timestamp);
-    const op = { key, owner, session, day, timestamp, input: fingerprint, index,
+    const op: Intent = { key, owner, session, day, timestamp, input: fingerprint, index,
+      ...(input.anonymous ? { anonymous: { pid: process.pid, host: localHost(), phase: "prepared" as const } } : {}),
       bodyHash: digest(body), length: body.length };
     const note = dailyPath(workspace, op);
     directory(dirname(note));
-    publishDailyFile(pending, JSON.stringify({ op, checksum: digest(JSON.stringify(op)) }));
+    persistIntent(pending, op);
     return op;
   });
 }
@@ -184,4 +187,93 @@ export async function recoverDaily(registry: QmdGlobalRegistry, index: string, s
     }
   }
   return { recovered, failures };
+}
+
+// A PID alone is not evidence across machines or PID namespaces.
+function localHost() {
+  try {
+    return digest(readFileSync("/proc/sys/kernel/random/boot_id", "utf8") + readlinkSync("/proc/self/ns/pid"));
+  } catch { return ""; } // Normal writing remains available; no operator retirement.
+}
+
+function persistIntent(path: string, op: Intent) {
+  publishDailyFile(path, JSON.stringify({ op, checksum: digest(JSON.stringify(op)) }));
+}
+
+// Called inside the same daily-note lock as the Markdown rename. Once fenced,
+// absence of a marker is no longer sufficient evidence, even after a crash.
+export function beginAnonymousWrite(workspace: string, op: Intent) {
+  if (!op.anonymous) return;
+  const { pending } = paths(workspace, op.key);
+  const current = readIntent(pending, op.key);
+  check(current.input === op.input && current.anonymous && !existsSync(join(base(workspace), "retired", op.key)),
+    "anonymous intent changed");
+  if (current.anonymous?.phase !== "prepared") throw Error("daily handoff: ambiguous anonymous write");
+  current.anonymous.phase = "writing";
+  persistIntent(pending, current);
+}
+
+function absent(path: string) {
+  try { lstatSync(path); return false; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+// Explicit local operation, not a coordinator policy. No caller-supplied paths
+// below workspace, no text reconstruction and no stale-lock takeover.
+export function retireAnonymousDaily(workspace: string, owner: string, key: string, confirmation?: string) {
+  check(/^[a-f0-9]{64}$/.test(key) && /^[\w.-]+$/.test(owner), "exact owner and key required");
+  check(realpathSync(workspace) === workspace, "canonical workspace required");
+  const { pending, done } = paths(workspace, key);
+  const archive = join(base(workspace), "retired", key);
+  const first = readIntent(pending, key);
+  check(first.owner === owner, "wrong owner");
+  const note = dailyPath(workspace, first);
+  check(realpathSync(dirname(note)) === dirname(note), "unsafe note directory");
+  return withDailyNoteLock(note, () => {
+    const op = readIntent(pending, key);
+    check(JSON.stringify(first) === JSON.stringify(op) && absent(done), "intent changed or already marked");
+    const config = JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8"));
+    check((config.workspace?.id ?? config.agent?.replace(/^agent-/, "")) === owner
+      && resolveWorkspaceQmdMaintenanceMode(workspace) === "coordinated"
+      && resolveQmdContext({ value: workspace, source: "explicit" }).physicalIndex.key === op.index,
+    "workspace or index mismatch");
+    const a = op.anonymous;
+    if (!a || a.phase !== "prepared" || !a.host || a.host !== localHost()
+      || !Number.isSafeInteger(a.pid) || a.pid <= 0) throw Error("daily handoff: not provably unstarted");
+    let dead = false;
+    try { process.kill(a.pid, 0); }
+    catch (error) { dead = (error as NodeJS.ErrnoException).code === "ESRCH"; }
+    check(dead, "writer alive or unknown");
+    let noteHash: string | null = null;
+    if (!absent(note)) {
+      check(realpathSync(note) === note && lstatSync(note).isFile(), "unsafe note");
+      const content = readFileSync(note, "utf8");
+      check(!content.includes(key), "operation evidence in note");
+      noteHash = digest(content);
+    }
+    const token = digest(JSON.stringify([workspace, op, noteHash]));
+    const report = { owner, key, day: op.day, session: op.session, token };
+    if (confirmation === undefined) return { ...report, status: "dry-run" };
+    check(confirmation === token, "stale or invalid confirmation");
+    directory(archive);
+    const target = join(archive, "intent.json");
+    check(absent(target), "archive conflict");
+    const receipt = join(archive, token + ".json");
+    if (absent(receipt)) {
+      publishDailyFile(receipt, JSON.stringify({ schema: "engram.daily-retirement.v1", ...report,
+        noteHash, at: new Date().toISOString(), uid: process.getuid?.(), action: "retire-unwritten" }));
+    } else {
+      const previous = JSON.parse(readFileSync(receipt, "utf8"));
+      check(previous.token === token && previous.key === key && previous.owner === owner, "receipt conflict");
+    }
+    // Only the archived intent commits the staged receipt; interruption before
+    // this rename leaves the original pending and the coordinator non-clean.
+    renameSync(pending, target);
+    syncFile(archive);
+    syncFile(dirname(pending));
+    return { ...report, status: "retired", receipt };
+  }, { staleMs: Infinity, waitMs: 0 });
 }

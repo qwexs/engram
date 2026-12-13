@@ -5,7 +5,7 @@
 //   --retrieval-id heartbeat-lock --retrieval-title "Heartbeat stale-lock repair"
 
 import { randomUUID } from "node:crypto";
-import { prepareDaily, publishDailyFile, marker, hasDailyEntry, handoffDaily } from "../src/qmd/daily-handoff.ts";
+import { beginAnonymousWrite, prepareDaily, publishDailyFile, marker, hasDailyEntry, handoffDaily } from "../src/qmd/daily-handoff.ts";
 import { join, dirname, isAbsolute, resolve } from "path";
 import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { loadEngramConfig } from "./config.js";
@@ -134,7 +134,7 @@ if (coordinated && (agentId !== (config.workspace?.id ?? config.agent.replace(/^
 }
 const day = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
 const op = coordinated ? prepareDaily({
-  workspace, owner: agentId, session, operationId, day,
+  workspace, owner: agentId, session, operationId, day, anonymous: opts["operation-id"] === undefined,
   payload: JSON.stringify([sectionKey, text, retrievalId, retrievalTitle]), render,
 }) : null;
 const today = op?.day ?? day;
@@ -200,7 +200,10 @@ withDailyNoteLock(notePath, () => {
       if (lines[i].trim() !== "") lastContentLine = i;
     }
     lines.splice(lastContentLine + 1, 0, ...entryLines);
-    if (op) publishDailyFile(notePath, lines.join("\n"));
+    if (op) {
+      beginAnonymousWrite(workspace, op);
+      publishDailyFile(notePath, lines.join("\n"));
+    }
     else writeFileSync(notePath, lines.join("\n"), "utf8");
   }
 

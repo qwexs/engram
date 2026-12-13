@@ -237,3 +237,140 @@ test("no caller ID means independent appends", () => {
   expect(f.write("").exitCode).toBe(0);
   expect(f.count()).toBe(2);
 });
+
+function intentFault(f: ReturnType<typeof fixture>, hold = false) {
+  const preload = join(f.root, hold ? "hold.ts" : "kill.ts");
+  f.put(preload, `
+    import {mock} from "bun:test";
+    import {writeFileSync, existsSync} from "node:fs";
+    const path = ${JSON.stringify(join(repo,"src/qmd/daily-handoff.ts"))};
+    const actual = {...await import(path)};
+    mock.module(path, () => ({ ...actual, prepareDaily(input) {
+      const op = actual.prepareDaily(input);
+      if (!${hold}) process.kill(process.pid, "SIGKILL");
+      writeFileSync("ready", op.key);
+      const deadline = Date.now()+10000;
+      while (!existsSync("release") && Date.now()<deadline) Bun.sleepSync(10);
+      return op;
+    }}));
+  `);
+  return preload;
+}
+
+function interrupted(f: ReturnType<typeof fixture>, id = "") {
+  const result = f.write(id, undefined, intentFault(f));
+  expect(result.signalCode).toBe("SIGKILL");
+  expect(result.stdout.length).toBe(0);
+  expect(readdirSync(f.dir)).toEqual([]);
+  const pending = readdirSync(join(f.queue, "pending")).filter(s => s.endsWith(".json"));
+  expect(pending).toHaveLength(1);
+  return pending[0]!.slice(0, -5);
+}
+
+test("anonymous crash after intent leaves persistent partial despite independent progress", () => {
+  const f = fixture();
+  const key = interrupted(f);
+  expect(f.write("").exitCode).toBe(0);
+  const other = f.args("other", "healthy", f.fault);
+  other[other.indexOf("--session")+1] = "main";
+  expect(Bun.spawnSync(other, f.options).exitCode).toBe(86);
+  const pass = f.pass(1);
+  expect(pass.daily).toEqual({ recovered: 1, failures: ["main:" + key] });
+  expect(pass.status).toBe("partial");
+  expect(f.dirty().dirty.bm25).toBe(false);
+  expect(f.count()).toBe(1);
+  expect(f.pass(1).status).toBe("partial");
+});
+
+function retire(f: ReturnType<typeof fixture>, key: string, token?: string, owner = "main", failure = false) {
+  const result = Bun.spawnSync([process.execPath, join(repo, "scripts/daily-note-retire.ts"),
+    "--workspace", f.options.cwd, "--owner", owner, "--key", key,
+    ...(token ? ["--apply", token] : ["--dry-run"])], f.options);
+  if (failure) {
+    expect(result.exitCode).toBe(1);
+    return result.stderr.toString();
+  }
+  if (result.exitCode !== 0) throw Error(result.stderr.toString());
+  return JSON.parse(result.stdout.toString());
+}
+
+test("retire exact dead anonymous writer only; preserve history and unaffected operations", () => {
+  const f = fixture();
+  const key = interrupted(f);
+  const pending = join(f.queue, "pending", key + ".json");
+  const original = readFileSync(pending, "utf8");
+  expect(original).not.toContain("E1-marker");
+  retire(f, key, undefined, "wrong", true);
+  retire(f, "0".repeat(64), undefined, "main", true);
+  const dry = retire(f, key);
+  expect(dry.status).toBe("dry-run");
+  expect(readFileSync(pending, "utf8")).toBe(original);
+  expect(f.pass(1).status).toBe("partial");
+  expect(f.write("").exitCode).toBe(0);
+  expect(retire(f, key, dry.token, "main", true)).toContain("stale");
+  const before = readFileSync(f.note(), "utf8");
+  const token = retire(f, key).token;
+  const lock = f.note() + ".engram-write-lock";
+  mkdirSync(lock);
+  expect(retire(f, key, token, "main", true)).toContain("lock timed out");
+  rmSync(lock, { recursive: true });
+  const result = retire(f, key, token);
+  expect(result.status).toBe("retired");
+  expect(JSON.parse(readFileSync(result.receipt, "utf8"))).toMatchObject({ owner: "main", key, token });
+  expect(readFileSync(join(dirname(result.receipt), "intent.json"), "utf8")).toBe(original);
+  expect(readFileSync(f.note(), "utf8")).toBe(before);
+  expect(readdirSync(join(f.queue, "done"))).toHaveLength(1);
+  expect(f.pass().status).toBe("ok");
+  expect(f.pass().status).toBe("clean");
+});
+
+test("live anonymous writer paused after publish cannot be retired", async () => {
+  const f = fixture();
+  const child = Bun.spawn(f.args("", undefined, intentFault(f, true)), f.options);
+  try {
+    const ready = join(f.options.cwd, "ready");
+    for (let i=0; i<100 && !Bun.file(ready).size; i++) await Bun.sleep(15);
+    const key = readFileSync(ready, "utf8");
+    expect(retire(f, key, undefined, "main", true)).toContain("alive");
+    expect(retire(f, key, "0".repeat(64), "main", true)).toContain("alive");
+    expect(f.pass(1).status).toBe("partial");
+  } finally {
+    f.put(join(f.options.cwd, "release"), "go");
+    await child.exited;
+  }
+  expect(child.exitCode).toBe(0);
+  expect(f.count()).toBe(1);
+  expect(f.pass().status).toBe("ok");
+});
+
+test("explicit ID cannot be retired; original retry still works", () => {
+  const f = fixture();
+  const key = interrupted(f, "alpha");
+  expect(retire(f,key,undefined,"main",true)).toContain("not provably unstarted");
+  expect(f.write().exitCode).toBe(0);
+  expect(f.count()).toBe(1);
+});
+
+test("started anonymous write cannot be retired before dirty", () => {
+  const f = fixture();
+  expect(f.write("", undefined, f.fault).exitCode).toBe(86);
+  const key = readdirSync(join(f.queue, "pending"))[0]!.slice(0,-5);
+  expect(retire(f,key,undefined,"main",true)).toContain("not provably unstarted");
+  expect(f.count()).toBe(1);
+  expect(f.pass().status).toBe("ok");
+});
+
+test("one confirmation cannot consume a second orphan or evidence of writing", () => {
+  const f = fixture();
+  const first = interrupted(f);
+  expect(f.write("", undefined, intentFault(f)).signalCode).toBe("SIGKILL");
+  const second = readdirSync(join(f.queue, "pending")).find(n => n !== first + ".json")!.slice(0,-5);
+  const plan = retire(f, first);
+  expect(retire(f, second, plan.token, "main", true)).toContain("invalid confirmation");
+  retire(f, first, plan.token);
+  expect(f.pass(1).daily.failures).toEqual(["main:" + second]);
+  const next = retire(f, second);
+  f.put(join(f.dir, next.day + ".md"), "<!-- engram-daily:" + second + " -->");
+  expect(retire(f, second, next.token, "main", true)).toContain("operation evidence");
+  expect(readdirSync(join(f.queue, "pending"))).toEqual([second + ".json"]);
+});

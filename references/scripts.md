@@ -291,6 +291,39 @@ state root and a unique owned exact session root with mask `*.md`. The
 guarantee concerns the canonical note, not optional retrieval cards.
 No backfill for historical notes or separate scheduler is installed.
 
+### Explicit retirement of an unwritten anonymous intent
+
+If the writer died **before Markdown** and the caller did not provide an ID,
+a fresh append is a different operation. The coordinator continues reporting
+`partial` with `daily.failures` entries of the form `owner:64-hex-key`. Confirm
+the owner, canonical workspace and that exact key against the incident. As an
+authorized local operator, on the same Linux boot and in the writer's PID
+namespace, run from the Engram checkout:
+
+```bash
+bun scripts/daily-note-retire.ts --workspace "$WORKSPACE" --owner "$OWNER" --key "$KEY" --dry-run
+# Review the returned day/session and exact key. Use the returned token only for that plan.
+bun scripts/daily-note-retire.ts --workspace "$WORKSPACE" --owner "$OWNER" --key "$KEY" --apply "$TOKEN"
+```
+
+Both commands take the note writer lock without reclaiming stale locks.
+Apply repeats all checks and binds confirmation to the intent, destination
+and current note digest. A changed note requires a fresh review. Only a
+confirmed dead process and anonymous `prepared` intent can qualify. The
+writer durably advances to `writing` before publishing Markdown; that state,
+a matching marker, a live or unverifiable PID, a previous boot, an older
+untyped intent (including f868fb1), or any conflict requires investigation.
+Do not infer abandonment from elapsed time. For caller IDs retry the original
+request; for saved notes use normal coordinator recovery, not retirement.
+
+Inspect `memory-state/daily-handoff-v1/retired/<key>/`: the token receipt
+records the operator UID, timestamp and scope. Only the atomic move of the
+unchanged original to `intent.json` commits retirement. A staged receipt alone
+is not completion. Check the next normal coordinator result for that key.
+No note is written or removed, and no indexing success is asserted.
+Retirement does not recover the lost text. Re-enter it only from a verified
+source after checking for independent retries; prefer a caller-supplied ID.
+
 ## daily-summary-coordinator.js — Sequential daily summary reconciliation
 
 ```bash

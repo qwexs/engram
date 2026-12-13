@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
+import { recoverDaily } from "../src/qmd/daily-handoff.ts";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveQmdContext } from "../src/qmd/context.ts";
 import { auditQmdGlobalRegistry, type QmdGlobalRegistry } from "../src/qmd/global-registry.ts";
 import { reconcileIndexHandoffs } from "../src/qmd/index-provenance.ts";
-import { markGlobalQmdBackfill, markGlobalQmdInitialSync, runGlobalQmdMaintenance } from "../src/qmd/maintenance-adapter.ts";
+import { resolveWorkspaceQmdMaintenanceMode, markGlobalQmdBackfill, markGlobalQmdInitialSync, runGlobalQmdMaintenance } from "../src/qmd/maintenance-adapter.ts";
 import { resolveQmdMaintenanceStateRoot } from "../src/qmd/maintenance-integration.ts";
 import { readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 import { boundedMaintenanceEmbed } from "../src/qmd/maintenance-embed-batch.ts";
@@ -104,6 +105,12 @@ try {
     })
     : undefined;
   const embedBatch = options["embed-max-docs-per-batch"] === undefined ? 1 : Number(options["embed-max-docs-per-batch"]);
+  const context = resolveQmdContext({ value: workspace, source: "explicit" });
+  if (context.selector.kind !== "named" || context.selector.name !== registry.index.name) {
+    throw Error("Coordinator registry index mismatch");
+  }
+  if (resolveWorkspaceQmdMaintenanceMode(workspace) !== "coordinated") throw Error("Expected coordinated maintenance");
+  const daily = await recoverDaily(registry, context.physicalIndex.key, stateRoot ?? resolveQmdMaintenanceStateRoot());
   const result = await runGlobalQmdMaintenance({
     workspace,
     collections,
@@ -114,7 +121,6 @@ try {
     trustedCollections,
     execute: boundedMaintenanceEmbed(embedBatch),
   });
-  const context = resolveQmdContext({ value: workspace, source: "explicit" });
   const maintenanceState = readQmdMaintenanceState(
     stateRoot ?? resolveQmdMaintenanceStateRoot(),
     context.physicalIndex.key,
@@ -140,10 +146,11 @@ try {
       }),
     };
   });
-  console.log(JSON.stringify({ ...result, provenance, ...(backfill ? { backfill } : {}), ...(initialSync ? { initialSync } : {}) }));
+  const status = daily.failures.length && result.status !== "error" ? "partial" : result.status;
+  console.log(JSON.stringify({ ...result, status, daily, provenance, ...(backfill ? { backfill } : {}), ...(initialSync ? { initialSync } : {}) }));
   const provenanceFailed = provenance.some((entry) => entry.failed > 0);
   // Allow large structured reports redirected to a file to flush before exit.
-  process.exitCode = result.status === "error" || result.status === "partial" || provenanceFailed ? 1 : 0;
+  process.exitCode = result.status === "error" || status === "partial" || provenanceFailed ? 1 : 0;
 } catch (error) {
   console.error(JSON.stringify({
     schema: "engram.qmd.maintenance-cli-error.v1",

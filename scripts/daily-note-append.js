@@ -4,10 +4,13 @@
 //   --session main --agent-id main --section events --text "текст записи"
 //   --retrieval-id heartbeat-lock --retrieval-title "Heartbeat stale-lock repair"
 
+import { randomUUID } from "node:crypto";
+import { prepareDaily, publishDailyFile, marker, hasDailyEntry, handoffDaily } from "../src/qmd/daily-handoff.ts";
 import { join, dirname, isAbsolute, resolve } from "path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { loadEngramConfig } from "./config.js";
 import { withDailyNoteLock } from "../src/daily-note-lock.ts";
+import { resolveWorkspaceQmdMaintenanceMode } from "../src/qmd/maintenance-adapter.ts";
 import { markWorkspaceQmdDirty } from "../src/qmd/maintenance-integration.ts";
 import { normalizeSessionSegment, splitCanonicalSessionKey } from "../src/session-key.ts";
 import { observerOwnsDailyCapture } from "./_lib/observer-daily-ownership.ts";
@@ -103,7 +106,7 @@ if ((sectionKey === "events" || sectionKey === "decisions") && observerOwnsDaily
 const sectionTitle = SECTION_MAP[sectionKey];
 const text = opts.text.trim();
 const recordKind = sectionKey === "decisions" ? "decision" : sectionKey === "learnings" ? "learning" : null;
-const recordTimestamp = recordKind ? new Date().toISOString() : null;
+
 const retrievalId = typeof opts["retrieval-id"] === "string" ? opts["retrieval-id"].trim() : "";
 const retrievalTitle = typeof opts["retrieval-title"] === "string" ? opts["retrieval-title"].trim() : "";
 
@@ -119,14 +122,30 @@ if (retrievalId && !/^[a-z0-9][a-z0-9-]{0,79}$/.test(retrievalId)) {
 
 // --- Определение пути к daily note ---
 const TZ = process.env.ENGRAM_TZ || process.env.TZ || "Europe/Moscow";
-const today = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+const coordinated = existsSync(join(workspace, "engram.json"))
+  && resolveWorkspaceQmdMaintenanceMode(workspace) === "coordinated";
+if (!coordinated && opts["operation-id"] !== undefined) throw Error("--operation-id requires coordinated maintenance");
+const operationId = opts["operation-id"] ?? randomUUID();
+const entry = `- ${text}`;
+const render = stamp => recordKind ? ["", `### ${stamp} — ${recordKind}`, "", entry].join("\n") : entry;
+if (coordinated && (agentId !== (config.workspace?.id ?? config.agent.replace(/^agent-/, ""))
+  || (splitSession && splitSession.agentId !== agentId) || text.includes("<!-- engram-daily:"))) {
+  throw Error("Invalid daily owner or reserved marker");
+}
+const day = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+const op = coordinated ? prepareDaily({
+  workspace, owner: agentId, session, operationId, day,
+  payload: JSON.stringify([sectionKey, text, retrievalId, retrievalTitle]), render,
+}) : null;
+const today = op?.day ?? day;
+const recordTimestamp = recordKind ? op?.timestamp ?? new Date().toISOString() : null;
 
 const noteDir = join(workspace, "memory", `agent-${agentId}`, session);
 const notePath = join(noteDir, `${today}.md`);
 const retrievalDir = join(noteDir, "retrieval");
 const retrievalPath = retrievalId ? join(retrievalDir, `${today}-${retrievalId}.md`) : null;
 
-if (retrievalPath && existsSync(retrievalPath)) {
+if (!op && retrievalPath && existsSync(retrievalPath)) {
   console.error(`❌ Retrieval-card уже существует: ${retrievalPath}`);
   process.exit(1);
 }
@@ -147,44 +166,47 @@ function buildTemplate(date) {
 `;
 }
 
-const entry = `- ${text}`;
-const entryLines = recordKind
-  ? ["", `### ${recordTimestamp} — ${recordKind}`, "", entry]
-  : [entry];
-
+const entryLines = [...(op ? [marker(op)] : []), render(recordTimestamp)];
+let replay = false;
 withDailyNoteLock(notePath, () => {
   if (!existsSync(noteDir)) mkdirSync(noteDir, { recursive: true });
+  if (op && (realpathSync(noteDir) !== noteDir || (existsSync(notePath) && realpathSync(notePath) !== notePath))) {
+    throw Error("Unsafe daily path");
+  }
   const content = existsSync(notePath) ? readFileSync(notePath, "utf8") : buildTemplate(today);
-  const lines = content.split("\n");
-  const sectionHeader = `## ${sectionTitle}`;
-  let sectionIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === sectionHeader) {
-      sectionIdx = i;
-      break;
+  replay = op && hasDailyEntry(workspace, op, content);
+  if (!replay) {
+    if (retrievalPath && existsSync(retrievalPath)) throw Error("Retrieval-card conflict");
+    const lines = content.split("\n");
+    const sectionHeader = `## ${sectionTitle}`;
+    let sectionIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim() === sectionHeader) {
+        sectionIdx = i;
+        break;
+      }
     }
-  }
-  if (sectionIdx === -1) throw new Error(`Секция "${sectionHeader}" не найдена в ${notePath}`);
+    if (sectionIdx === -1) throw new Error(`Секция "${sectionHeader}" не найдена в ${notePath}`);
 
-  let insertIdx = sectionIdx + 1;
-  while (insertIdx < lines.length) {
-    const line = lines[insertIdx];
-    if (/^## /.test(line) && line.trim() !== sectionHeader) break;
-    if (/^<!-- extracted:/.test(line)) break;
-    insertIdx++;
+    let insertIdx = sectionIdx + 1;
+    while (insertIdx < lines.length) {
+      const line = lines[insertIdx];
+      if (/^## /.test(line) && line.trim() !== sectionHeader) break;
+      if (/^<!-- extracted:/.test(line)) break;
+      insertIdx++;
+    }
+    let lastContentLine = sectionIdx;
+    for (let i = sectionIdx + 1; i < insertIdx; i++) {
+      if (lines[i].trim() !== "") lastContentLine = i;
+    }
+    lines.splice(lastContentLine + 1, 0, ...entryLines);
+    if (op) publishDailyFile(notePath, lines.join("\n"));
+    else writeFileSync(notePath, lines.join("\n"), "utf8");
   }
-  let lastContentLine = sectionIdx;
-  for (let i = sectionIdx + 1; i < insertIdx; i++) {
-    if (lines[i].trim() !== "") lastContentLine = i;
-  }
-  lines.splice(lastContentLine + 1, 0, ...entryLines);
-  writeFileSync(notePath, lines.join("\n"), "utf8");
-});
 
-if (retrievalPath) {
-  mkdirSync(retrievalDir, { recursive: true });
-  const sourcePath = `memory/agent-${agentId}/${session}/${today}.md`;
-  const retrievalCard = `# ${retrievalTitle}
+  if (retrievalPath) {
+    const sourcePath = `memory/agent-${agentId}/${session}/${today}.md`;
+    const retrievalCard = `# ${retrievalTitle}
 
 - **Type:** retrieval event card
 - **Date:** ${today}
@@ -194,16 +216,29 @@ if (retrievalPath) {
 
 ${text}
 `;
-  await Bun.write(retrievalPath, retrievalCard);
-}
-
-await markWorkspaceQmdDirty({
+    if (existsSync(retrievalPath)) {
+      if (!replay || realpathSync(retrievalPath) !== retrievalPath || readFileSync(retrievalPath, "utf8") !== retrievalCard) {
+        throw Error("Retrieval-card conflict");
+      }
+    } else publishDailyFile(retrievalPath, retrievalCard);
+  }
+});
+let pending = false;
+if (op) {
+  try { await handoffDaily(workspace, op); }
+  catch (error) {
+    pending = true;
+    console.error("[daily-note] pending:", error.message);
+    process.exitCode = 2;
+  }
+} else await markWorkspaceQmdDirty({
   workspace,
   reason: `daily-note-append:${sectionKey}`,
 });
 
 console.log(JSON.stringify({
-  status: "appended",
+  status: pending ? "pending" : "appended",
+  ...(op ? { operationId, replay, handoff: pending ? "pending" : "marked" } : {}),
   section: sectionKey,
   sectionTitle,
   file: notePath,

@@ -262,6 +262,35 @@ The daily note remains canonical; the card is only an opt-in retrieval aid for
 the same QMD memory collection. The flags must be used together. Never create
 cards automatically, for routine conversation, or through a scheduled job.
 
+### Coordinated foreground handoff
+
+For coordinated QMD supply a workspace-unique `--operation-id <id>`
+(1–160 ASCII letters, digits or `._:-`) before the first attempt. Retry
+the same arguments and ID, including across midnight. A different payload,
+agent or session conflicts. Without this flag the CLI allocates an ID per
+call and returns it in JSON: independent calls can duplicate the same text.
+Legacy and shadow invocations without the new flag keep their old semantics.
+
+The writer persists a checksummed intent in `memory-state/daily-handoff-v1/pending`
+before mutating Markdown. Failure to persist it aborts the write. Keep the
+HTML operation marker, original note and `done` receipts intact; moving or
+editing a note may prevent verification. The ledger contains hashes and
+routing metadata, not a second copy of the note. There is no automatic GC.
+
+- Exit 0, `appended` + `handoff: marked`: dirty handed off, not searchable yet.
+- Exit 2, `pending`: note saved; keep the ID. The normal global coordinator
+  retries using the audited exact registry before deciding clean. Missing
+  local pinned resolver is also pending, never a guess at primary.
+- An interrupted write with only an intent needs the original caller to
+  retry: the coordinator cannot invent text. Unresolved entries yield
+  `partial` and a nonzero coordinator exit. Repeated dirty generations after
+  acknowledgment loss are safe. Retry an ambiguous error with the same ID.
+
+Requires a canonical workspace, existing named index, matching maintenance
+state root and a unique owned exact session root with mask `*.md`. The
+guarantee concerns the canonical note, not optional retrieval cards.
+No backfill for historical notes or separate scheduler is installed.
+
 ## daily-summary-coordinator.js — Sequential daily summary reconciliation
 
 ```bash

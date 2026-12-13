@@ -6,7 +6,7 @@ import {dirname,join,relative,resolve} from 'node:path';
 import {sha256} from './ledger.ts';
 import {validateReadableBatchObservation,type ReadableBatchObservation} from './contextual-batch-observation.ts';
 import {DAILY_NOTE_APPLICATOR,renderDailyNoteEntry} from './daily-note-applicator.ts';
-import {dailyNotePartition} from '../session-key.ts';
+import {splitCanonicalSessionKey} from '../session-key.ts';
 import {readIndexHandoff,readIndexGeneration} from '../qmd/index-provenance.ts';
 
 type Row=Record<string,any>;
@@ -26,7 +26,7 @@ export function persistedDailyEffectProof(workspace:string,observation:unknown,n
   const root=join(w,'memory-state/memory-observation/v1');
   const r=json(w,join(root,'receipts/by-operation',operation.slice(7)+'.json'));
   const alias=json(w,join(root,'receipts/by-entry',entry.slice(7)+'.json'));
-  const session=dailyNotePartition(o.scope);
+  const session=splitCanonicalSessionKey(o.scope.runtimeSessionKey);
   requireProof(session&&session.agentId===o.scope.workspaceId&&/^\d{4}-\d{2}-\d{2}$/.test(r.destinationDate));
   const path=join(w,'memory','agent-'+session.agentId,session.sessionKey,r.destinationDate+'.md');
   const rendered=renderDailyNoteEntry(o,entry),marker=`<!-- engram-entry:${entry} -->`;

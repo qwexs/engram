@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { withDailyNoteLock } from "../daily-note-lock.ts";
-import { dailyNotePartition } from "../session-key.ts";
+import { splitCanonicalSessionKey } from "../session-key.ts";
 import {
   markWorkspaceQmdDirty,
   type MarkWorkspaceQmdDirtyInput,
@@ -488,7 +488,7 @@ export class DailyNoteCanaryApplicator {
     }
     const policy = this.resolveEffectivePolicy(activePolicy, observation);
 
-    const split = dailyNotePartition(observation.scope);
+    const split = splitCanonicalSessionKey(observation.scope.runtimeSessionKey);
     if (!split) throw new DailyNoteApplicatorError("SESSION_INVALID", "runtime session key cannot map to a daily-note partition");
     const destinationDate = dateInTimezone(observation.sourceCompletedAt, policy.timezone);
     const notePath = join(this.workspace, "memory", `agent-${split.agentId}`, split.sessionKey, `${destinationDate}.md`);
@@ -521,10 +521,6 @@ export class DailyNoteCanaryApplicator {
         if (!currentContent.includes(rendered)) throw new DailyNoteApplicatorError("CONTENT_CONFLICT", "daily-note anchor has different content");
       } else {
         const destinationSection = observation.observationClass === "episodic.decision" ? "Decisions" : "Events";
-        if (observation.scope.scopeId === "employee:" + split.sessionKey && split.sessionKey.startsWith("employee-")) {
-          // Same recovery protocol as daily-note-append, under the writer lock.
-          writeFileSync(join(dirname(notePath), `.pending-${destinationDate}-${randomUUID()}`), "", { flag:"wx", mode:0o600 });
-        }
         writeAtomic(notePath, insertEntry(currentContent, destinationSection, rendered));
         this.fault?.("after_note_write");
       }

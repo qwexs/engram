@@ -21,7 +21,7 @@ import { buildContextualObservation } from './contextual-observation.ts';
 import { groupAssertionAttribution } from './group-attribution.ts';
 import { deriveBatchObservationId } from './batch-observation.ts';
 import { resolveCanaryQmdRuntimeBinding } from './qmd-binding-preflight.ts';
-import { dailyNotePartition } from '../session-key.ts';
+import { splitCanonicalSessionKey } from '../session-key.ts';
 import {readHistoricalConsumerProof,type HistoricalConsumerProof} from './historical-consumer-proof.ts';
 
 type Row = Record<string, any>;
@@ -65,7 +65,7 @@ function verifiedDaily(workspace: string,root: string,o: ReadableBatchObservatio
   const operation=sha256(`engram.memory-apply.v1\0daily-note\0${o.observationId}\0${entry}`);
   const r=json(workspace,join(root,'receipts/by-operation',key(operation)+'.json')) as MemoryApplyReceiptV1;
   const alias=json(workspace,join(root,'receipts/by-entry',key(entry)+'.json'));
-  const split=dailyNotePartition(o.scope);
+  const split=splitCanonicalSessionKey(o.scope.runtimeSessionKey);
   requireProof(split && /^\d{4}-\d{2}-\d{2}$/.test(r.destinationDate),'invalid_note_destination');
   const notePath=join(workspace,'memory','agent-'+split.agentId,split.sessionKey,r.destinationDate+'.md');
   const marker=`<!-- engram-entry:${entry} -->`,rendered=renderDailyNoteEntry(o,entry);
@@ -83,7 +83,7 @@ function verifiedDaily(workspace: string,root: string,o: ReadableBatchObservatio
   const historical=readHistoricalConsumerProof(workspace,r,live,o.scope,now,historicalOverride);
   const projection=historical?.projection??live;
   const readable=historical?.readable??readableEvaluationPolicies(workspace,projection,o.scope);
-  const binding=memoryObservationBinding(projection,o.scope.runtimeSessionKey,workspace),daily=projection.consumers?.dailyNote;
+  const binding=memoryObservationBinding(projection,o.scope.runtimeSessionKey),daily=projection.consumers?.dailyNote;
   requireProof(projection.enabled&&projection.mode==='canary'&&binding&&binding.scopeId===o.scope.scopeId&&binding.scopeClass===o.scope.scopeClass&&daily
     &&Date.parse(r.completedAt)>=Date.parse(daily.applyAfter)&&daily.allowedObservationClasses.includes(o.observationClass as 'episodic.event')
     &&r.destinationDate===new Intl.DateTimeFormat('sv-SE',{timeZone:daily.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(o.sourceCompletedAt))

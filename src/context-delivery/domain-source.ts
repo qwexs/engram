@@ -2,12 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { CanonicalDeliveryScope } from "./contracts.ts";
 
-// Dashboard identities are established by the host, never inferred from
-// session names or treated as Telegram actors for KG/OLL authorization.
-export type EmployeeScope = { kind: "employee"; agentId: string; sessionKey: string; domain: string };
-
 type DomainRegistryEntry = {
-  qmdCollections?: unknown;
   type?: unknown;
   enabled?: unknown;
   archived?: unknown;
@@ -20,7 +15,7 @@ type DomainRegistryEntry = {
 
 export type ExactDomainBinding = {
   domainName: string;
-  domainType: "employee" | "topic-thread" | "meta-domain" | "peer-direct" | "group-direct";
+  domainType: "topic-thread" | "meta-domain" | "peer-direct" | "group-direct";
   domainDir: string;
   kgEntity: string | null;
 };
@@ -61,7 +56,7 @@ function matches(entry: DomainRegistryEntry, scope: CanonicalDeliveryScope): boo
 export function resolveExactDomainBinding(options: {
   workspace: string;
   workspaceId: string;
-  scope: CanonicalDeliveryScope | EmployeeScope;
+  scope: CanonicalDeliveryScope;
 }): ExactDomainBinding | null {
   if (options.scope.agentId !== options.workspaceId || options.scope.kind === "main") return null;
   const workspace = realpathSync(options.workspace);
@@ -73,19 +68,13 @@ export function resolveExactDomainBinding(options: {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name) || !isRecord(raw)) return false;
     const entry = raw as DomainRegistryEntry;
     if (entry.enabled === false || entry.archived === true || entry.pending === true) return false;
-    if (options.scope.kind === "employee") {
-      return entry.type === "employee" && entry.enabled === true && !entry.peer && !entry.topic && !entry.group
-        && /^employee-[a-f0-9]{64}$/.test(name) && name === options.scope.domain
-        && Array.isArray(entry.qmdCollections) && entry.qmdCollections.length === 1 && entry.qmdCollections[0] === name;
-    }
     return matches(entry, options.scope);
   });
   if (!matchesFound.length) return null;
   if (matchesFound.length !== 1) throw new Error("ambiguous exact domain binding");
 
-  const { scope } = options;
-  if (scope.kind === "group-direct" && Object.values(registry.domains).some((raw) => (
-    isRecord(raw) && isRecord(raw.topic) && String(raw.topic.chatId) === scope.chatId
+  if (options.scope.kind === "group-direct" && Object.values(registry.domains).some((raw) => (
+    isRecord(raw) && isRecord(raw.topic) && String(raw.topic.chatId) === options.scope.chatId
   ))) throw new Error("group-direct binding conflicts with a topic binding");
 
   const [domainName, raw] = matchesFound[0]!;

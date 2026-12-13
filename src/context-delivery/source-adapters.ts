@@ -12,7 +12,7 @@ import type {
   DeliverySourceOutcome,
 } from "./contracts.ts";
 import { renderedDeliverySourceBytes } from "./contracts.ts";
-import { resolveExactDomainBinding, type EmployeeScope } from "./domain-source.ts";
+import { resolveExactDomainBinding } from "./domain-source.ts";
 import { buildBoundedDomainContext, DomainInstructionsBudgetError } from "./domain-context.ts";
 
 export class DeliverySourceAdapterError extends Error {
@@ -101,7 +101,7 @@ export function resolveOllContextSource(options: {
 export function resolveDomainContextSource(options: {
   workspace: string;
   workspaceId: string;
-  scope: CanonicalDeliveryScope | EmployeeScope;
+  scope: CanonicalDeliveryScope;
   maxRenderedBytes: number;
 }): DeliverySourceOutcome {
   if (!Number.isSafeInteger(options.maxRenderedBytes) || options.maxRenderedBytes < 128) {
@@ -113,12 +113,6 @@ export function resolveDomainContextSource(options: {
   if (!binding) return { source: "domain", status: "omitted", reason: "DOMAIN_UNBOUND" };
 
   const domainBase = `memory/domains/${binding.domainName}`;
-  if (options.scope.kind === "employee") {
-    for (const file of ["decisions", "status", "changelog", "agents"]) {
-      const expected = join(binding.domainDir, file + ".md");
-      if (realpathSync(expected) !== expected) throw new DeliverySourceAdapterError("SOURCE_INVALID", "aliased domain file");
-    }
-  }
   const decisions = readInside(options.workspace, `${domainBase}/decisions.md`);
   const status = readInside(options.workspace, `${domainBase}/status.md`);
   const changelog = readInside(options.workspace, `${domainBase}/changelog.md`);

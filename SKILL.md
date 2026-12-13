@@ -49,10 +49,6 @@ scheduler provisioning. [Setup](references/setup.md) · [Scheduler contract](ref
 Watchdog can audit a shared declaration with `--qmd-scheduler <path>` and reports
 Workshop containment errors without trying to repair host-owned jobs.
 
-## Dashboard employees
-
-For a dedicated shared dashboard agent, follow [employee domains](references/employee-domains.md). Only the trusted host resolves the employee collection. Never grant the model operator CLI access.
-
 ## Engram QMD CLI
 
 CLI запускается на Bun прямо из TypeScript-исходников и использует тот же QMD core, что и будущие внутренние интеграции. Runtime dependencies и build step не нужны.

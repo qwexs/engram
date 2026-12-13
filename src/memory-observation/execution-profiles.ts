@@ -169,7 +169,7 @@ export function legacyPolicy(snapshot: Snapshot, scope: ObservationScope, policy
     runner: { schema: "engram.memory-batch-shadow-runner-config.v2", requestedModel: p.inference.model,
       maxTokens: 8192, temperature: 0, messageMode: "single-user",
       // Preserve old v1 request bytes, including the absence of --thinking.
-      ...(p.inference.model === "openai/gpt-6-luna" ? { thinking: "high" as const } : p.employeeBindings ? { thinking: "medium" as const } : {}) },
+      ...(p.inference.model === "openai/gpt-6-luna" ? { thinking: "high" as const } : {}) },
   };
 }
 

@@ -2,16 +2,11 @@
 
 ## Unreleased
 
-- **fix(openclaw)** — Load Node SQLite only when opening the optional employee
-  store. Keep employee QMD maintenance out of standard Worker startup. Support
-  the renamed prompt grant on OpenClaw 2026.12.10 and its legacy spelling.
-  Existing deployments should keep Workers pinned to their matching source,
-  installed plugin and projection until a coordinated upgrade. Both plugin
-  bundles change. Check [release compatibility](references/memory-recovery-operators.md#code-only-plugin-release-rebind)
-  before replacing a live checkout. An employee Worker uses the context
-  delivery bundle, while ordinary Workers use memory observation.
-
-- **feat(employee):** bind verified dashboard chats to employee domains, capture explicit notes through the daily writer and use scoped Engram QMD CLI retrieval. No separate search tool. See [setup](references/employee-domains.md).
+- **fix(openclaw)** — Support both the current and legacy prompt permission
+  names in the context delivery rollout. The dashboard integration was
+  removed from the standard plugins. Deployments using it should keep their
+  existing plugin and Worker versions together until their dashboard client
+  and configuration no longer depend on that integration.
 
 - **fix(oll): bound new daily source enrollment without replaying old instructions.**
   Allow an optional narrowing-only `daily[].forwardOnlySince` boundary for

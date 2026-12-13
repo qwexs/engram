@@ -210,7 +210,7 @@ function messageText(value: unknown, depth = 0): string[] {
   return fragments.flatMap((item) => messageText(item, depth + 1));
 }
 
-export function extractText(message: Row, maxChars: number): string {
+function extractText(message: Row, maxChars: number): string {
   return messageText(message.content ?? message.text)
     .map((fragment) => fragment.trim())
     .filter(Boolean)

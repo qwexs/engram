@@ -47,13 +47,13 @@ function readJson(path: string): any {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-async function sourcePluginDigest(repository: string, employee: boolean): Promise<`sha256:${string}`> {
+async function sourcePluginDigest(repository: string): Promise<`sha256:${string}`> {
   const previous = process.cwd();
   let build: Awaited<ReturnType<typeof Bun.build>>;
   try {
     process.chdir(repository);
     build = await Bun.build({
-      entrypoints: [employee ? "./integrations/openclaw-context-delivery/index.ts" : "./integrations/openclaw-memory-observation/index.ts"],
+      entrypoints: ["./integrations/openclaw-memory-observation/index.ts"],
       target: "node",
       format: "esm",
       external: ["openclaw/plugin-sdk/core", "openclaw/plugin-sdk/session-transcript-runtime"],
@@ -109,7 +109,7 @@ if (!existsSync(projectionPath) || readJson(projectionPath)?.enabled !== true) {
   process.exit(0);
 }
 const repository = resolve(import.meta.dir, "..");
-const expectedPluginDigest = await sourcePluginDigest(repository, !!readJson(projectionPath).employeeBindings);
+const expectedPluginDigest = await sourcePluginDigest(repository);
 const projection = resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest });
 // Cheap version/anchor checks are retained even when no sources are pending.
 readExecutionProfiles(workspace, projection);
@@ -127,15 +127,7 @@ if (!dailyNote || projection.captureOwnership?.owner !== "observer") {
   throw new Error("batch canary binding, daily-note consumer, or observer ownership is unavailable");
 }
 const topicWorkspace = isGroupProjectionSchema(projection.schema);
-async function refreshIndex() {
-  if (!projection.employeeBindings) return;
-  const { refreshEmployeeIndex } = await import("../src/employee/memory.ts");
-  if (!await refreshEmployeeIndex(workspace, workspaceId)) {
-    throw Error("Employee index refresh pending");
-  }
-}
 if (memoryBatchIsIdle(workspace, topicWorkspace)) {
-  await refreshIndex();
   const idle = { status: "idle" };
   // Indexing completes outside this Worker. An empty evaluator queue must not
   // prevent later proof/certificate reconciliation of already-written sources.
@@ -179,7 +171,7 @@ function sameScope(left: ObservationScope, right: ObservationScope): boolean {
 function admittedScope(value: any): ObservationScope | null {
   const scope = value?.scope as ObservationScope | undefined;
   if (!scope || scope.workspaceId !== workspaceId || typeof scope.runtimeSessionKey !== "string") return null;
-  const binding = memoryObservationBinding(projection, scope.runtimeSessionKey, workspace);
+  const binding = memoryObservationBinding(projection, scope.runtimeSessionKey);
   if (!binding || binding.scopeClass !== scope.scopeClass || binding.scopeId !== scope.scopeId) return null;
   return scope;
 }
@@ -187,7 +179,7 @@ function admittedScope(value: any): ObservationScope | null {
 function currentlyBoundScope(value: any): ObservationScope | null {
   const runtimeSessionKey = value?.scope?.runtimeSessionKey;
   if (typeof runtimeSessionKey !== "string") return null;
-  const binding = memoryObservationBinding(projection, runtimeSessionKey, workspace);
+  const binding = memoryObservationBinding(projection, runtimeSessionKey);
   if (!binding) return null;
   return {
     workspaceId,
@@ -335,7 +327,7 @@ function dailyPolicy(scope: ObservationScope, current = projection) {
 
 function currentProjectionForScope(scope: ObservationScope) {
   const current = resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest });
-  const binding = memoryObservationBinding(current, scope.runtimeSessionKey, workspace);
+  const binding = memoryObservationBinding(current, scope.runtimeSessionKey);
   const currentDaily = memoryObservationDailyNoteCanary(current);
   if (current.mode !== "canary" || memoryObservationEvaluationMode(current) !== "batch-cron"
     || current.limits.maxInferenceCalls !== 1 || !current.evaluation?.batch
@@ -515,7 +507,6 @@ applications.push({ result: apply, scope: applyTarget?.scope ?? null,
 if (!applyTarget || ["idle", "busy", "disabled"].includes(apply.status)) break;
 }
 const apply = applications[0]?.result ?? { status: "idle" }, applyScope = applications[0]?.scope ?? null;
-await refreshIndex();
 const domains = isGroupProjectionSchema(projection.schema)
   ? await consumeTopicDomainReceipts({ workspace, workspaceId, expectedPluginDigest }) : null;
 scanSourceDebt(workspace, new Date(), { stopExpiredRecovery: true });

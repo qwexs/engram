@@ -1,5 +1,5 @@
 import type { ParsedInvocation } from "./args.ts";
-import { policyError, usageError } from "./errors.ts";
+import { usageError } from "./errors.ts";
 import { parseQmdReadArgs } from "./qmd-read-args.ts";
 import { parseQmdRecallEvalArgs } from "./qmd-recall-eval-args.ts";
 import { resolveQmdContext } from "../qmd/context.ts";
@@ -13,7 +13,7 @@ import {
 } from "../qmd/diagnostics.ts";
 import { executeQmdRead, type QmdReadData, type QmdReadOperation } from "../qmd/read.ts";
 import { evaluateQmdRecallCorpus, loadRecallCorpus, type RecallEvaluatorResult } from "../qmd/recall-evaluator.ts";
-import type { QmdCallerContext, QmdContextData } from "../qmd/types.ts";
+import type { QmdContextData } from "../qmd/types.ts";
 
 export const VERSION = "3.6.5";
 
@@ -127,12 +127,8 @@ function formatDoctor(data: QmdDoctorData): string {
   return lines.join("\n");
 }
 
-export async function route(invocation: ParsedInvocation, trustedCaller?: QmdCallerContext): Promise<RoutedSuccess> {
+export async function route(invocation: ParsedInvocation): Promise<RoutedSuccess> {
   const { command, options } = invocation;
-
-  if (trustedCaller && (command !== "qmd" || invocation.commandArgs[0] !== "search")) {
-    throw policyError("Trusted callers may only route QMD search.");
-  }
 
   if (options.version) return { kind: "version", command: "version", version: VERSION };
   if (options.help || command === undefined) {
@@ -179,14 +175,11 @@ export async function route(invocation: ParsedInvocation, trustedCaller?: QmdCal
     if (subcommand === "search" || subcommand === "query" || subcommand === "vsearch") {
       const parsed = parseQmdReadArgs(args);
       const context = resolveQmdContext(options.workspace);
-      if (trustedCaller?.kind === "employee" && context.command.prefixArgs.some(arg => arg.startsWith("-"))) {
-        throw policyError("Employee search forbids configured QMD flags.");
-      }
       const result = await executeQmdRead(context, {
         operation: subcommand as QmdReadOperation,
         ...parsed,
         timeoutMs: options.timeoutMs,
-      }, { caller: trustedCaller });
+      });
       return {
         kind: "qmd-read",
         command: `qmd.${subcommand}`,

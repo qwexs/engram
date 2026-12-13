@@ -8,21 +8,6 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {
-      "employee": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["agentId", "spaceId", "directory", "clientGid", "root", "bun"],
-        "properties": {
-          "agentId": { "type": "string" },
-          "spaceId": { "type": "string" },
-          "directory": { "type": "string" },
-          "clientGid": { "type": "integer", "minimum": 0 },
-          "root": { "type": "string" },
-          "bun": { "type": "string" },
-          "only": { "type": "boolean" }
-        }
-      }
-    }
+    "properties": {}
   }
 }

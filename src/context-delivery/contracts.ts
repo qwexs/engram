@@ -37,6 +37,14 @@ export type CanonicalDeliveryScope = {
   topicId?: string;
 };
 
+// OpenClaw renamed the grant. An explicit denial or a conflicting pair
+// must never be treated as permission by either rollout or runtime.
+export function allowsPromptModification(hooks: { allowPromptModification?: unknown; allowPromptInjection?: unknown } | undefined) {
+  const current = hooks?.allowPromptModification;
+  const legacy = hooks?.allowPromptInjection;
+  return current === undefined ? legacy === true : current === true && (legacy === undefined || legacy === true);
+}
+
 export type DeliveryHookIdentity = {
   runId: string;
   agentId: string;

@@ -51,3 +51,17 @@ test("production adapter compiles and registers one prompt contribution hook", a
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("neither production Node bundle imports SQLite at startup", async () => {
+  for (const name of ["context-delivery", "memory-observation"]) {
+    const build = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../../integrations/openclaw-" + name + "/index.ts")],
+      target: "node",
+      format: "esm",
+      external: ["openclaw/plugin-sdk/core", "openclaw/plugin-sdk/session-transcript-runtime"],
+    });
+    expect(build.outputs).toHaveLength(1);
+    const imports = new Bun.Transpiler({ loader: "js" }).scanImports(await build.outputs[0]!.text());
+    expect(imports.map(entry => entry.path)).not.toContain("node:sqlite");
+  }
+});

@@ -1,5 +1,11 @@
 # Employee domains for dashboard chats
 
+This mode is optional. Standard OpenClaw deployments leave the plugin's
+`employee` setting and the Worker's `employeeBindings` field unset. They
+require no dashboard host, socket, or Node SQLite support for these plugins.
+Only the employee store needs `node:sqlite`. If it is unavailable, the
+employee service cannot start.
+
 A dedicated, non-default dashboard agent can serve several employees of one
 space. Each employee has one Engram domain and one daily-note collection.
 Separate dashboard sessions keep separate transcripts. Telegram bindings,
@@ -54,8 +60,11 @@ with no delivery routes. If global tools.alsoAllow causes OpenClaw to
 reject an empty tool surface before prompt preparation, replace tools.deny
 with tools.allow set to ["session_status"] on this agent only. The employee
 hook restricts prompt tools to an empty list and vetoes execution in
-before_tool_call, including that native status tool. Enable allowConversationAccess and allowPromptInjection
-for this plugin. Under its config, set `employee` with agentId, spaceId,
+before_tool_call, including that native status tool. Enable
+`hooks.allowConversationAccess` and `hooks.allowPromptModification` for this
+plugin. Older OpenClaw versions use `hooks.allowPromptInjection` for the
+second grant. Use the spelling supported by the host. Conflicting grants
+block startup. Under its config, set `employee` with agentId, spaceId,
 directory (socket parent), clientGid, bun (absolute executable) and root
 (absolute path to the matching Engram release including scripts and schemas).
 Use only=true when other agents already receive context from legacy hooks.

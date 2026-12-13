@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  allowsPromptModification,
   deliveryOwnerPolicyDigest,
   parseCanonicalSessionKey,
   parseDeliveryOwnerPolicy,
@@ -172,4 +173,16 @@ describe("context delivery contracts", () => {
       source: "kg", artifactDigest: null, renderedBytes: 0, selected: false, reason: "SCOPE_DENIED",
     });
   });
+});
+
+test("prompt permission supports either OpenClaw spelling without overriding a denial", () => {
+  expect(allowsPromptModification({ allowPromptModification: true })).toBe(true);
+  expect(allowsPromptModification({ allowPromptInjection: true })).toBe(true);
+  expect(allowsPromptModification({ allowPromptModification: true, allowPromptInjection: true })).toBe(true);
+  for (const hooks of [undefined, {}, { allowPromptModification: "true" },
+    { allowPromptModification: false, allowPromptInjection: true },
+    { allowPromptModification: null, allowPromptInjection: true },
+    { allowPromptModification: true, allowPromptInjection: false }]) {
+    expect(allowsPromptModification(hooks)).toBe(false);
+  }
 });

@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { EmployeeBindings, employeeWorkerEnabled, InvalidBinding, type Runtime } from "./bindings.ts";
 import { serve, type Turn, type WebConfig } from "./socket.ts";
+import { allowsPromptModification } from "../context-delivery/contracts.ts";
 import { resolveExactDomainBinding } from "../context-delivery/domain-source.ts";
 import { extractText } from "../memory-observation/runtime-adapter.ts";
 import type { Request } from "./memory.ts";
@@ -76,7 +77,7 @@ export function registerEmployeeHost(api: any, config: WebConfig, execute = invo
       const entry = current.agents?.entries?.[config.agentId];
       const hooks = current.plugins?.entries?.["engram-context-delivery"]?.hooks;
       if (!entry?.workspace || entry.default || current.agents?.default === config.agentId ||
-          hooks?.allowConversationAccess !== true || hooks?.allowPromptInjection !== true ||
+          hooks?.allowConversationAccess !== true || !allowsPromptModification(hooks) ||
           !isAbsolute(config.bun) || !isAbsolute(config.root) || !isolatedTools(entry.tools) ||
           current.bindings?.some((b: any) => b.agentId === config.agentId))
         throw Error("Expected dedicated employee dashboard agent without tools or external routes");

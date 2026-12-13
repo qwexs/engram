@@ -304,9 +304,12 @@ Plugin wiring tests must compile against the pinned installed SDK and assert:
 - no write API is called.
 
 The plugin manifest/config must explicitly admit conversation access and prompt
-injection (`hooks.allowConversationAccess: true` and the supported
-`allowPromptInjection` setting) before canary; presence in source is not proof
-that the loaded generation has those capabilities.
+modification before canary. Require `hooks.allowConversationAccess: true` and
+`hooks.allowPromptModification: true` (formerly `hooks.allowPromptInjection`).
+The installer checks the supported key with a dry run and verifies the
+configuration after writing. The v1 status output retains the field
+`allowPromptInjection` for existing consumers. Verify the loaded generation
+before rollout.
 
 Fresh-session E2E cases:
 

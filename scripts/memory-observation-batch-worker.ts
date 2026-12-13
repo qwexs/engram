@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { refreshEmployeeIndex } from "../src/employee/memory.ts";
 import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
 import {readQualityRollout,qualityScopeEnabled,qualityProducerForScope,contextualEvaluationDigest,readableContextualDigests,contextualPromptForScope,contextualThinkingForScope,qualityTransitionInventory} from "../src/memory-observation/quality-rollout.ts";
 import { RUNTIME_POLICY } from "../src/memory-observation/runtime-authority.ts";
@@ -129,7 +128,9 @@ if (!dailyNote || projection.captureOwnership?.owner !== "observer") {
 }
 const topicWorkspace = isGroupProjectionSchema(projection.schema);
 async function refreshIndex() {
-  if (projection.employeeBindings && !await refreshEmployeeIndex(workspace, workspaceId)) {
+  if (!projection.employeeBindings) return;
+  const { refreshEmployeeIndex } = await import("../src/employee/memory.ts");
+  if (!await refreshEmployeeIndex(workspace, workspaceId)) {
     throw Error("Employee index refresh pending");
   }
 }

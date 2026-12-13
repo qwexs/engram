@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { employeeDatabase } from "../employee/bindings.ts";
 import { resolveExactDomainBinding } from "../context-delivery/domain-source.ts";
 import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
@@ -329,7 +329,7 @@ export function memoryObservationBinding(
     // session registration for admission, processing and receipt verification.
     const agentId = projection.workspaceId;
     if (!runtimeSessionKey.startsWith("agent:" + agentId + ":dashboard:")) return null;
-    const db = new DatabaseSync(projection.employeeBindings, { readOnly: true });
+    const db = employeeDatabase(projection.employeeBindings, true);
     try {
       const domain = db.prepare("SELECT domain FROM sessions WHERE key=?").get(runtimeSessionKey)?.domain;
       if (typeof domain !== "string" || !/^employee-[a-f0-9]{64}$/.test(domain)) return null;

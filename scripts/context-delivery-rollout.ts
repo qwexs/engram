@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { parseCanonicalSessionKey } from "../src/context-delivery/contracts.ts";
+import { allowsPromptModification, parseCanonicalSessionKey } from "../src/context-delivery/contracts.ts";
 import {
   planDeliveryPolicyTransition,
   readInstalledDeliveryPolicy,
@@ -43,14 +43,6 @@ function runOpenClaw(args: string[]): string {
   return result.stdout.trim();
 }
 
-function configBoolean(path: string): boolean {
-  try {
-    return JSON.parse(runOpenClaw(["config", "get", path])) === true;
-  } catch {
-    return false;
-  }
-}
-
 async function buildPlugin(): Promise<{ bytes: Buffer; digest: `sha256:${string}` }> {
   const result = await Bun.build({
     entrypoints: [join(repository, "integrations", "openclaw-context-delivery", "index.ts")],
@@ -83,10 +75,17 @@ function inspectPlugin(): any {
   };
 }
 
+const hooksPath = `plugins.entries.${PLUGIN_ID}.hooks`;
+
 function permissions() {
+  let hooks;
+  try {
+    hooks = JSON.parse(runOpenClaw(["config", "get", hooksPath, "--json"]));
+  } catch { /* Missing or unreadable grants confer no access. */ }
   return {
-    allowConversationAccess: configBoolean(`plugins.entries.${PLUGIN_ID}.hooks.allowConversationAccess`),
-    allowPromptInjection: configBoolean(`plugins.entries.${PLUGIN_ID}.hooks.allowPromptInjection`),
+    allowConversationAccess: hooks?.allowConversationAccess === true,
+    // Preserve the v1 status field for existing operators.
+    allowPromptInjection: allowsPromptModification(hooks),
   };
 }
 
@@ -144,8 +143,14 @@ if (command === "plan" || command === "status") {
     writeFileSync(join(packageDirectory, "openclaw.plugin.json"), readFileSync(join(repository, "integrations", "openclaw-context-delivery", "openclaw.plugin.json")));
     runOpenClaw(["plugins", "install", "--force", "--accept-capabilities", packageDirectory]);
     runOpenClaw(["plugins", "enable", PLUGIN_ID, "--accept-capabilities"]);
-    runOpenClaw(["config", "set", `plugins.entries.${PLUGIN_ID}.hooks.allowConversationAccess`, "true", "--strict-json"]);
-    runOpenClaw(["config", "set", `plugins.entries.${PLUGIN_ID}.hooks.allowPromptInjection`, "true", "--strict-json"]);
+    runOpenClaw(["config", "set", `${hooksPath}.allowConversationAccess`, "true", "--strict-json"]);
+    // Probe the supported setting without attempting a second write on failure.
+    const grant = ["config", "set", `${hooksPath}.allowPromptModification`, "true", "--strict-json"];
+    if (spawnSync("openclaw", [...grant, "--dry-run"]).status !== 0) {
+      grant[2] = `${hooksPath}.allowPromptInjection`;
+      runOpenClaw([...grant, "--dry-run"]);
+    }
+    runOpenClaw(grant);
   } finally {
     rmSync(packageDirectory, { recursive: true, force: true });
   }

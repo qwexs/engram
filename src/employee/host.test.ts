@@ -62,9 +62,10 @@ test("personal admission works without QMD; prompt delivery cannot capture, repl
   const actions:string[]=[];
   const attempts:string[]=[];
   const entry={workspace:directory,tools:{deny:["*"]}};
+  const grants = { allowPromptModification: true, allowConversationAccess: true };
   const deliver=registerEmployeeHost({
     runtime:{config:{current:()=>({agents:{entries:{drafts:entry}},plugins:{
-      entries:{"engram-context-delivery":{hooks:{allowPromptInjection:true,allowConversationAccess:true}}},
+      entries:{"engram-context-delivery":{hooks:grants}},
     }})}},
     registerService(s:unknown){ service=s; },
     on(k:string,f:Function){ hooks[k]=f; },
@@ -84,6 +85,9 @@ test("personal admission works without QMD; prompt delivery cannot capture, repl
     return {code:res.status,...await res.json() as any};
   };
   try {
+    grants.allowConversationAccess = false;
+    await expect(service.start()).rejects.toThrow("Expected dedicated employee");
+    grants.allowConversationAccess = true;
     await service.start();
     const a=fixture("a");
     expect(hooks.before_tool_call({toolName:"session_status"},a.ctx).block).toBe(true);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -32,6 +32,14 @@ export function employeeWorkerEnabled(workspace: string) {
 
 export class InvalidBinding extends Error {}
 
+// Both Node plugins load on ordinary installations with SQLite disabled.
+// Resolve the built-in only when a configured employee store is opened.
+export function employeeDatabase(path: string, readOnly = false) {
+  const sqlite = process.getBuiltinModule("node:sqlite");
+  if (!sqlite) throw Error("Employee bindings require node:sqlite");
+  return new sqlite.DatabaseSync(path, { readOnly });
+}
+
 // The store is private to the Gateway. The HTTP adapter never exposes a note,
 // domain identifier, query operation or unverified caller-selected workspace.
 export class EmployeeBindings {
@@ -41,7 +49,7 @@ export class EmployeeBindings {
       || assignment.agentId === "main" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(assignment.spaceId))
       throw new InvalidBinding();
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(directory, "bindings.sqlite"));
+    this.db = employeeDatabase(join(directory, "bindings.sqlite"));
     try {
       this.db.exec(`
         PRAGMA busy_timeout=1000;

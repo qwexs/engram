@@ -177,15 +177,21 @@ extend the registry separately. Never recreate or bypass the typed writer.
 - Daily notes capture session activity in sections: `events`, `decisions`, `learnings`, `threads`, `next`
 - **Three-Layer Rotation**: when daily note >1000 lines → Archive (QMD-indexed) → Stub (10-20 lines) → QMD reindex
 - Write via `daily-note-append.js` — never edit daily notes directly
-- `--workspace`, when supplied, must be an absolute workspace path.
+- Always supply the absolute current `--workspace` and trusted session.
 - `--session` must be a stable canonical contour (`main`, `telegram-direct-…`, `telegram-group-…`, or a full canonical agent key). Never pass a runtime/turn UUID; the writer rejects bare UUID session segments.
 - These writer examples apply only to foreground-owned sections. With active
   observer ownership, do not duplicate Worker Events/Decisions or wait for Worker.
 - Record high-signal foreground-owned results as needed, not after every reply.
+- **Coordinated only:** allocate and retain a workspace-unique `OP_ID` before
+  each logical write (e.g. UUID, not a text hash). Reuse it and the same
+  arguments on retry. For legacy/shadow omit `--operation-id` entirely.
+- `pending`/2 means saved: never append again as new. On exit 1 or uncertain
+  completion reconcile note, intent and receipt before retrying. Unknown
+  mode or scope: stop. See [operations](references/scripts.md#coordinated-foreground-handoff).
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --workspace /absolute/workspace --session main --section events --text "Fixed 44 semantic duplicates in KG"
+  --workspace /absolute/workspace --session main --operation-id "$OP_ID" --section events --text "Fixed 44 semantic duplicates in KG"
 ```
 
 For an explicitly high-signal event (a decision, material fix, or delivered
@@ -194,7 +200,7 @@ daily-note entry:
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --workspace /absolute/workspace --session main --section events --text "Fixed stale heartbeat lock" \
+  --workspace /absolute/workspace --session main --operation-id "$OP_ID" --section events --text "Fixed stale heartbeat lock" \
   --retrieval-id heartbeat-lock-repair \
   --retrieval-title "Heartbeat lock repair"
 ```
@@ -323,17 +329,15 @@ Level 1: Agent inline (primary)     — best quality, during session
 Level 2: Compaction memoryFlush     — safety net before context compression
 ```
 
+Use the foreground command and retry rules above (also at compaction).
+Never replay a pending write as a fresh operation.
+
 ### When to record
 
 - **Topic completed** — a task/discussion block finishes (every 5-10 messages)
 - **Decision made** — any explicit decision → `--section decisions`
 - **Topic shift** — conversation moves to a new subject
 - **Significant result** — something was built, fixed, or discovered
-
-```bash
-bun skills/engram/scripts/daily-note-append.js \
-  --workspace /absolute/workspace --session main --section events --text "Fixed 44 semantic duplicates in KG"
-```
 
 ### Rules
 

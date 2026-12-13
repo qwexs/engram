@@ -27,6 +27,10 @@ Worker. Do not duplicate its notes, rewrite its domain projections or wait for
 it before answering. Without a valid binding, foreground capture uses
 `daily-note-append.js` with absolute `--workspace` and trusted `--session`.
 Learnings and threads/next are selective foreground-owned sections.
+Coordinated only: allocate and retain one unique `--operation-id` per logical
+record before writing (not a text hash); reuse it on retry. Never resubmit
+`pending`/2 as new; reconcile exit 1 or unknown results against the note and
+receipts first. Omit the flag for legacy/shadow.
 
 Hooks create notes and session markers automatically. Daily notes are curated
 operational memory, not a promise of verbatim capture of every chat message.

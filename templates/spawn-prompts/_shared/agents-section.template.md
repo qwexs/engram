@@ -42,7 +42,13 @@
 
 ## Write rules
 
-- ✅ **Своя daily note** — `bun skills/engram/scripts/daily-note-append.js --session main --section <...>`.
+- `daily-note-append.js` — только разрешённый foreground, абсолютный workspace
+  и доверенная сессия. Cleanup-delete не пишет. Не дублировать Events/Decisions
+  Worker; следующие правила не разрешают менять его проекции.
+- Только coordinated: заранее сохранить уникальный `--operation-id` на одну
+  запись (не хеш текста); повторять с тем же ID. `pending`/2 — запись сохранена,
+  не повторять как новую. При 1 или неясном результате сначала сверить дневник
+  и квитанции. Legacy/shadow — без флага.
 - ✅ **`memory/domains/{{DOMAIN}}/decisions.md`** — append ТОЛЬКО на явных маркерах («решили X», «принято Z», «pinned: W»). Append-only.
 - ✅ **`memory/domains/{{DOMAIN}}/status.md`** — перезапись при завершении тематического блока.
 - ✅ **`memory/domains/{{DOMAIN}}/changelog.md`** — append в начало, формат `## YYYY-MM-DD HH:MM — Заголовок`.

@@ -30,12 +30,17 @@ workspace; re-running init preserves existing local rules and Worker state.
   be independently reusable; threads/next are selective handover, not a checklist
   after every reply. Cleanup-delete subagents do not write daily notes.
 - Use an absolute current workspace and a trusted canonical session, never a
-  runtime UUID or guessed chat coordinates:
+  runtime UUID or guessed chat coordinates.
+
+Coordinated only: allocate and retain one unique `--operation-id` per logical
+record before writing (not a text hash); reuse it on retry. Never resubmit
+`pending`/2 as new; reconcile exit 1 or unknown results against the note and
+receipts first. Omit the flag for legacy/shadow. Coordinated example:
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
   --workspace {{WORKSPACE_SHELL}} --session <canonical-session> \
-  --section <owned-section> --text "<brief fact>"
+  --operation-id "$OP_ID" --section <owned-section> --text "<brief fact>"
 ```
 
 Hooks create session notes and boundary markers automatically. A domain scaffold

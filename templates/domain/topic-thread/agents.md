@@ -43,14 +43,18 @@ bun {{WORKSPACE_CLI_SHELL}} --workspace {{WORKSPACE_SHELL}} qmd query "<запр
 - Если валидной активной exact binding нет, действует foreground fallback
   из workspace AGENTS: один краткий значимый результат/решение через штатный
   `daily-note-append.js` с абсолютным workspace и этой канонической сессией.
+- Только coordinated: заранее сохранить уникальный `--operation-id` на одну
+  запись (не хеш текста); повторять с тем же ID. `pending`/2 — запись сохранена,
+  не повторять как новую. При 1 или неясном результате сначала сверить дневник
+  и квитанции. Legacy/shadow — без флага.
 - Learnings — только самостоятельный повторно применимый вывод;
   threads/next — по необходимости передачи работы. Не переименовывать
-  Events/Decisions ради дубля. Команда для foreground-owned разделов:
+  Events/Decisions ради дубля. Пример для foreground-owned разделов в coordinated:
 
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
   --workspace {{WORKSPACE_SHELL}} --session {{SESSION_KEY}} \
-  --section <разрешённый-раздел> --text "<краткий факт>"
+  --operation-id "$OP_ID" --section <разрешённый-раздел> --text "<краткий факт>"
 ```
 
 - Не писать в `life/`, frozen `MEMORY.md`, чужие домены или workspace-правила.

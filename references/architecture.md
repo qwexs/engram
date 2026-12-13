@@ -90,7 +90,7 @@ MEMORY.md (curated wisdom)
 summary.md (decay-aware summaries)
 ```
 
-**Session Recording:** During active sessions, use `daily-note-append.js` to write events, decisions, and learnings directly to the daily note. Without explicit recording, notes remain empty despite active work. See `## Session Recording` in SKILL.md.
+**Session Recording:** Follow workspace ownership. Never duplicate Worker Events/Decisions. For foreground `daily-note-append.js` calls follow the [coordinated retry rules](scripts.md#coordinated-foreground-handoff).
 
 **Extraction Watermark:** Heartbeat extraction appends `<!-- extracted:L{N}:{timestamp} -->` at the **end** of each daily note after a successful run. The marker means “extract completed for this note version”, not a mid-file scan cursor.
 

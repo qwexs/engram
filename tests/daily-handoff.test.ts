@@ -10,7 +10,7 @@ const roots: string[] = [];
 const repo = resolve(import.meta.dir, "..");
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
 
-function fixture() {
+function fixture(primaryMask = "*.md") {
   const root = mkdtempSync(join(tmpdir(), "daily-handoff-"));
   roots.push(root);
   const workspace = join(root, "workspace"), state = join(root, "state");
@@ -41,7 +41,7 @@ function fixture() {
   put(db, "");
   const context = ctx();
   const registry = { schema: "engram.qmd.global-registry.v1", index: { name: "global" },
-    collections: [{ name: "primary", owner: "main", path: primary, mask: "*.md" },
+    collections: [{ name: "primary", owner: "main", path: primary, mask: primaryMask },
       { name: "exact", owner: "main", path: dir, mask: "*.md" }],
     workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: [...collections] }] };
   put(file, registry);
@@ -373,4 +373,30 @@ test("one confirmation cannot consume a second orphan or evidence of writing", (
   f.put(join(f.dir, next.day + ".md"), "<!-- engram-daily:" + second + " -->");
   expect(retire(f, second, next.token, "main", true)).toContain("operation evidence");
   expect(readdirSync(join(f.queue, "pending"))).toEqual([second + ".json"]);
+});
+
+// Compatibility boundary: pin the real mask shape before computing the resolver digest.
+test("mixed pinned masks: recursive main remains pending, exact DM still progresses", () => {
+  const f = fixture("**/*.md");
+  const args = f.args("main-record");
+  args[args.indexOf("--session") + 1] = "main";
+  const main = () => Bun.spawnSync(args, f.options);
+  const first = main();
+  expect(first.exitCode).toBe(2);
+  expect(first.stderr.toString()).toContain("missing exact-session collection");
+  const record = JSON.parse(first.stdout.toString());
+  expect(record.status).toBe("pending");
+  expect(f.dirty().generation).toBe(0);
+  expect(f.write("direct-record").exitCode).toBe(0);
+  expect(f.dirty().dirty.collections).toEqual(["exact"]);
+  const pass = f.pass(1);
+  expect(pass.status).toBe("partial");
+  expect(pass.daily.failures).toHaveLength(1);
+  expect(f.dirty().dirty.bm25).toBe(false);
+  const retry = main();
+  expect(retry.exitCode).toBe(2);
+  expect(JSON.parse(retry.stdout.toString()).replay).toBe(true);
+  expect(readFileSync(record.file, "utf8").split("E1-marker")).toHaveLength(2);
+  expect(f.pass(1).daily.failures).toEqual(pass.daily.failures);
+  expect(f.dirty().generation).toBe(1);
 });

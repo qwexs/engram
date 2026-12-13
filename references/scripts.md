@@ -248,9 +248,12 @@ updates `index.json` stats; explicit durable assertions use typed KG v3 ingress.
 
 ## daily-note-append.js — Record session activity to daily note
 
+Foreground-owned sections only. Never duplicate Worker Events/Decisions.
+The example is for legacy/shadow. In coordinated mode add `--operation-id "$OP_ID"` as below.
+
 ```bash
 bun skills/engram/scripts/daily-note-append.js \
-  --session main --agent-id main --section events --text "Fixed 44 semantic duplicates in KG"
+  --workspace /absolute/workspace --session main --agent-id main --section events --text "Fixed 44 semantic duplicates in KG"
 ```
 
 Atomically appends a bullet entry to a named section of today's daily note. Creates the note from template if it doesn't exist. Sections: `events`, `decisions`, `learnings`, `threads`, `next`. Never overwrites existing content, never touches watermarks or Heartbeat Report.
@@ -265,7 +268,8 @@ cards automatically, for routine conversation, or through a scheduled job.
 ### Coordinated foreground handoff
 
 For coordinated QMD supply a workspace-unique `--operation-id <id>`
-(1–160 ASCII letters, digits or `._:-`) before the first attempt. Retry
+(1–160 ASCII letters, digits or `._:-`) before the first attempt. Allocate
+and retain one ID per logical record (e.g. UUID, never a text hash). Retry
 the same arguments and ID, including across midnight. A different payload,
 agent or session conflicts. Without this flag the CLI allocates an ID per
 call and returns it in JSON: independent calls can duplicate the same text.
@@ -278,18 +282,34 @@ editing a note may prevent verification. The ledger contains hashes and
 routing metadata, not a second copy of the note. There is no automatic GC.
 
 - Exit 0, `appended` + `handoff: marked`: dirty handed off, not searchable yet.
-- Exit 2, `pending`: note saved; keep the ID. The normal global coordinator
+- Exit 2, `pending`: note saved; never repeat as new. Keep the ID. The normal global coordinator
   retries using the audited exact registry before deciding clean. Missing
   local pinned resolver is also pending, never a guess at primary.
 - An interrupted write with only an intent needs the original caller to
   retry: the coordinator cannot invent text. Unresolved entries yield
   `partial` and a nonzero coordinator exit. Repeated dirty generations after
-  acknowledgment loss are safe. Retry an ambiguous error with the same ID.
+  acknowledgment loss are safe.
+- Exit 1, missing output or ambiguous result: reconcile the original note,
+  operation marker and pending/done receipt before retrying with the same ID.
+  Stop on conflict or unknown identity; never invent another ID to get past it.
 
 Requires a canonical workspace, existing named index, matching maintenance
 state root and a unique owned exact session root with mask `*.md`. The
 guarantee concerns the canonical note, not optional retrieval cards.
 No backfill for historical notes or separate scheduler is installed.
+
+**Operations and rollback.** Before rollout check every writer destination:
+exact owner, root, index and `*.md` in both pinned and coordinator registries.
+Stop on mismatch: even `**/*.md` at the correct root leaves persistent
+`pending` and coordinator `partial`. Do not widen policy or guess primary.
+Monitor pending count/age, coordinator failures, dirty BM25/vector generations
+and bytes/inodes for pending/done/retired. No TTL cleanup or automatic GC.
+
+For rollback pause new writes and retries; reconcile pending with notes,
+receipts and dirty generations using the current coordinator. Stop if unresolved
+or if either index phase is outstanding. Preserve Markdown, the entire ledger,
+QMD state and caller IDs. Older writers cannot recover intents or deduplicate
+replays: do not replay operations across the rollback boundary.
 
 ### Explicit retirement of an unwritten anonymous intent
 

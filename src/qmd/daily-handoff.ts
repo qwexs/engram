@@ -131,25 +131,23 @@ export async function handoffDaily(workspace: string, op: Intent, recovery?: Rec
   const runtimeSessionKey = "agent:" + op.owner + ":" + op.session;
   const destinationAt = op.day + "T12:00:00.000Z";
   const common = { workspace, runtimeSessionKey, timezone: "UTC", context };
-  let collection: string;
+  let binding: ReturnType<typeof preflightCanaryQmdBinding>;
   if (recovery) {
     check(recovery.index === op.index
       && resolve(recovery.stateRoot) === resolve(resolveQmdMaintenanceStateRoot()), "coordinator mismatch");
     const matches = recovery.registry.collections.filter(c =>
       c.owner === op.owner && resolve(c.path) === dirname(note) && c.mask === "*.md");
     check(matches.length === 1, "no unique exact collection");
-    const binding = preflightCanaryQmdBinding({ ...common, manifest: recovery.registry,
+    binding = preflightCanaryQmdBinding({ ...common, manifest: recovery.registry,
       qmdCollection: matches[0]!.name, applyAfter: destinationAt });
-    check(binding.destinationFile === note, "destination mismatch");
-    collection = binding.collection;
   } else {
     const projection = resolveMemoryObservationProjection({ workspace, workspaceId: op.owner });
     const resolver = projection.consumers?.dailyNote.qmdBinding;
     if (!resolver || !("resolver" in resolver)) throw Error("awaiting coordinator registry");
-    const binding = resolveCanaryQmdRuntimeBinding({ ...common, resolver, destinationAt });
-    check(binding.destinationFile === note, "resolver destination mismatch");
-    collection = binding.collection;
+    binding = resolveCanaryQmdRuntimeBinding({ ...common, resolver, destinationAt });
   }
+  check(binding.destinationFile === note, "destination mismatch");
+  const { collection } = binding;
   const result = await markWorkspaceQmdDirty({ workspace, expectedIndexKey: op.index,
     collections: [collection], reason: "daily-note-append:" + op.key });
   check(result.status === "marked" && result.mode === "coordinated" && result.indexKey === op.index

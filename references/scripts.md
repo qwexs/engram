@@ -300,8 +300,13 @@ No backfill for historical notes or separate scheduler is installed.
 
 **Operations and rollback.** Before rollout check every writer destination:
 exact owner, root, index and `*.md` in both pinned and coordinator registries.
-Stop on mismatch: even `**/*.md` at the correct root leaves persistent
-`pending` and coordinator `partial`. Do not widen policy or guess primary.
+One exception: foreground session `main` may already have an owned primary
+with `**/*.md`. Expect `pending`/2 until the normal coordinator verifies the
+pinned and current workspace registry digests, primary, index, unique exact
+session root and daily file directly in it. Check `daily.recovered`, the
+receipt and dirty generations; do not resubmit. Stop on mismatch or persistent
+`partial`. No ancestor lookup, mask change or wider policy. Worker and
+Telegram still require `*.md`.
 Monitor pending count/age, coordinator failures, dirty BM25/vector generations
 and bytes/inodes for pending/done/retired. No TTL cleanup or automatic GC.
 

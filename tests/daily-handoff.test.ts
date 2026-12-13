@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { defineCanaryQmdRuntimeResolver } from "../src/memory-observation/qmd-binding-preflight.ts";
+import { defineCanaryQmdRuntimeResolver, preflightCanaryQmdBinding } from "../src/memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../src/qmd/context.ts";
 import { readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 
@@ -10,7 +10,7 @@ const roots: string[] = [];
 const repo = resolve(import.meta.dir, "..");
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
 
-function fixture(primaryMask = "*.md") {
+function fixture(primaryMask = "*.md", directMask = "*.md") {
   const root = mkdtempSync(join(tmpdir(), "daily-handoff-"));
   roots.push(root);
   const workspace = join(root, "workspace"), state = join(root, "state");
@@ -42,7 +42,7 @@ function fixture(primaryMask = "*.md") {
   const context = ctx();
   const registry = { schema: "engram.qmd.global-registry.v1", index: { name: "global" },
     collections: [{ name: "primary", owner: "main", path: primary, mask: primaryMask },
-      { name: "exact", owner: "main", path: dir, mask: "*.md" }],
+      { name: "exact", owner: "main", path: dir, mask: directMask }],
     workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: [...collections] }] };
   put(file, registry);
   const at = "2026-01-01T00:00:00.000Z";
@@ -77,7 +77,7 @@ function fixture(primaryMask = "*.md") {
   const note = () => join(dir, readdirSync(dir).find(s => s.endsWith(".md"))!);
   const count = () => readFileSync(note(), "utf8").split("E1-marker").length - 1;
   const dirty = () => readQmdMaintenanceState(join(state, "engram/qmd-maintenance"), context.physicalIndex.key);
-  return { write, pass, count, note, dirty, root, queue, dir, state, registry, file, put, fault, args, options, projection };
+  return { context, write, pass, count, note, dirty, root, queue, dir, state, registry, file, put, fault, args, options, projection };
 }
 
 for (const crash of [true, false]) test(crash ? "exit before dirty" : "dirty failure is pending", () => {
@@ -376,12 +376,15 @@ test("one confirmation cannot consume a second orphan or evidence of writing", (
 });
 
 // Compatibility boundary: pin the real mask shape before computing the resolver digest.
-test("mixed pinned masks: recursive main remains pending, exact DM still progresses", () => {
-  const f = fixture("**/*.md");
+function writeMain(f: ReturnType<typeof fixture>) {
   const args = f.args("main-record");
   args[args.indexOf("--session") + 1] = "main";
-  const main = () => Bun.spawnSync(args, f.options);
-  const first = main();
+  return Bun.spawnSync(args, f.options);
+}
+
+test("mixed pinned masks: coordinator recovers recursive main, exact DM stays strict", () => {
+  const f = fixture("**/*.md");
+  const first = writeMain(f);
   expect(first.exitCode).toBe(2);
   expect(first.stderr.toString()).toContain("missing exact-session collection");
   const record = JSON.parse(first.stdout.toString());
@@ -389,14 +392,94 @@ test("mixed pinned masks: recursive main remains pending, exact DM still progres
   expect(f.dirty().generation).toBe(0);
   expect(f.write("direct-record").exitCode).toBe(0);
   expect(f.dirty().dirty.collections).toEqual(["exact"]);
-  const pass = f.pass(1);
-  expect(pass.status).toBe("partial");
-  expect(pass.daily.failures).toHaveLength(1);
+  expect(f.pass()).toMatchObject({ status: "ok", daily: { recovered: 1, failures: [] } });
   expect(f.dirty().dirty.bm25).toBe(false);
-  const retry = main();
-  expect(retry.exitCode).toBe(2);
+  expect(f.pass().status).toBe("clean");
+  const retry = writeMain(f);
+  expect(retry.exitCode).toBe(0);
   expect(JSON.parse(retry.stdout.toString()).replay).toBe(true);
   expect(readFileSync(record.file, "utf8").split("E1-marker")).toHaveLength(2);
-  expect(f.pass(1).daily.failures).toEqual(pass.daily.failures);
-  expect(f.dirty().generation).toBe(1);
+  expect(f.dirty().generation).toBe(2);
+});
+
+test("recursive primary alone marks only primary and retains nested files", () => {
+  const f = fixture("**/*.md");
+  const nested = join(f.registry.collections[0]!.path, "retrieval/card.md");
+  f.put(nested, "nested");
+  expect(writeMain(f).exitCode).toBe(2);
+  Object.assign(f.options.env, { FAKE_QMD_MODE: "non-zero" });
+  expect(f.pass(1).daily.recovered).toBe(1);
+  expect(f.dirty().dirty.collections).toEqual(["primary"]);
+  expect(readFileSync(nested, "utf8")).toBe("nested");
+  Object.assign(f.options.env, { FAKE_QMD_MODE: "" });
+  expect(f.pass().status).toBe("ok");
+  expect(f.pass().status).toBe("clean");
+});
+
+for (const change of ["primary", "owner", "mask", "parent", "duplicate", "index", "session", "pin", "file"]) {
+  test("recursive recovery rejects " + change, () => {
+    const f = fixture("**/*.md", "**/*.md");
+    const result = change === "session" ? f.write() : writeMain(f);
+    expect(result.exitCode).toBe(2);
+    const entry = f.registry.collections[0]!;
+    if (change === "primary" || change === "session") {
+      const file = join(f.options.cwd, "engram.json");
+      const cfg = JSON.parse(readFileSync(file, "utf8"));
+      cfg.qmd.collection = "exact";
+      f.put(file, cfg);
+    }
+    if (change === "owner") {
+      f.registry.workspaces[0]!.id = "foreign";
+      for (const c of f.registry.collections) c.owner = "foreign";
+    }
+    if (change === "mask") entry.mask = "**/*";
+    if (change === "parent") entry.path = dirname(entry.path);
+    if (change === "duplicate") f.registry.collections[1]!.path = entry.path;
+    if (change === "index") f.registry.index.name = "foreign";
+    if (change === "pin") {
+      const p = JSON.parse(readFileSync(f.projection, "utf8"));
+      p.consumers.dailyNote.qmdBinding.workspaceRegistryDigest = "sha256:" + "0".repeat(64);
+      f.put(f.projection, p);
+    }
+    if (change === "file") {
+      const path = JSON.parse(result.stdout.toString()).file;
+      const nested = join(dirname(path), "nested", "copy.md");
+      f.put(nested, readFileSync(path, "utf8"));
+      rmSync(path);
+      symlinkSync(nested, path);
+    }
+    f.put(f.file, f.registry);
+    if (change === "index") expect(() => f.pass()).toThrow("index mismatch");
+    else if (change === "duplicate") expect(() => f.pass()).toThrow("registry is invalid");
+    else expect(f.pass(1).status).toBe("partial");
+    expect(f.dirty().generation).toBe(0);
+    expect(readdirSync(join(f.queue, "pending"))).toHaveLength(1);
+  });
+}
+
+test("recursive primary remains forbidden to the Worker for the very same main session", () => {
+  const f = fixture("**/*.md");
+  expect(() => preflightCanaryQmdBinding({
+    workspace: f.options.cwd, context: f.context, manifest: JSON.parse(readFileSync(f.file, "utf8")),
+    runtimeSessionKey: "agent:main:main", qmdCollection: "primary",
+    timezone: "UTC", applyAfter: "2026-01-01T00:00:00.000Z",
+  })).toThrow("wrong mask");
+});
+
+test("recursive main requires agreement between separate pinned and coordinator manifests", () => {
+  const f = fixture("**/*.md");
+  const pinned = join(f.options.cwd, "pinned.json");
+  f.put(pinned, f.registry);
+  const projection = JSON.parse(readFileSync(f.projection, "utf8"));
+  projection.consumers.dailyNote.qmdBinding.manifestPath = pinned;
+  f.put(f.projection, projection);
+  expect(writeMain(f).exitCode).toBe(2);
+  const drift = structuredClone(f.registry);
+  drift.workspaces[0]!.kind = "business";
+  f.put(f.file, drift);
+  expect(f.pass(1).daily.failures).toHaveLength(1);
+  expect(f.dirty().generation).toBe(0);
+  f.put(f.file, f.registry);
+  expect(f.pass().daily.recovered).toBe(1);
+  expect(f.pass().status).toBe("clean");
 });

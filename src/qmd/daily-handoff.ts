@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { withDailyNoteLock } from "../daily-note-lock.ts";
 import { normalizeSessionSegment } from "../session-key.ts";
 import { resolveMemoryObservationProjection } from "../memory-observation/projection.ts";
-import { preflightCanaryQmdBinding, resolveCanaryQmdRuntimeBinding } from "../memory-observation/qmd-binding-preflight.ts";
+import { preflightCanaryQmdBinding, preflightForegroundMainRecovery, resolveCanaryQmdRuntimeBinding } from "../memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "./context.ts";
 import type { QmdGlobalRegistry } from "./global-registry.ts";
 import { resolveWorkspaceQmdMaintenanceMode } from "./maintenance-adapter.ts";
@@ -131,20 +131,25 @@ export async function handoffDaily(workspace: string, op: Intent, recovery?: Rec
   const runtimeSessionKey = "agent:" + op.owner + ":" + op.session;
   const destinationAt = op.day + "T12:00:00.000Z";
   const common = { workspace, runtimeSessionKey, timezone: "UTC", context };
+  const pinnedResolver = () => {
+    const projection = resolveMemoryObservationProjection({ workspace, workspaceId: op.owner });
+    const resolver = projection.consumers?.dailyNote.qmdBinding;
+    if (!resolver || !("resolver" in resolver)) throw Error("awaiting coordinator registry");
+    return resolver;
+  };
   let binding: ReturnType<typeof preflightCanaryQmdBinding>;
   if (recovery) {
     check(recovery.index === op.index
       && resolve(recovery.stateRoot) === resolve(resolveQmdMaintenanceStateRoot()), "coordinator mismatch");
-    const matches = recovery.registry.collections.filter(c =>
-      c.owner === op.owner && resolve(c.path) === dirname(note) && c.mask === "*.md");
-    check(matches.length === 1, "no unique exact collection");
-    binding = preflightCanaryQmdBinding({ ...common, manifest: recovery.registry,
-      qmdCollection: matches[0]!.name, applyAfter: destinationAt });
+    const matches = recovery.registry.collections.filter(c => resolve(c.path) === dirname(note));
+    const entry = matches[0];
+    if (matches.length !== 1 || !entry || entry.owner !== op.owner) throw Error("no unique owned session root");
+    const input = { ...common, manifest: recovery.registry, qmdCollection: entry.name, applyAfter: destinationAt };
+    binding = op.session === "main" && entry.mask === "**/*.md"
+      ? preflightForegroundMainRecovery(input, pinnedResolver())
+      : preflightCanaryQmdBinding(input);
   } else {
-    const projection = resolveMemoryObservationProjection({ workspace, workspaceId: op.owner });
-    const resolver = projection.consumers?.dailyNote.qmdBinding;
-    if (!resolver || !("resolver" in resolver)) throw Error("awaiting coordinator registry");
-    binding = resolveCanaryQmdRuntimeBinding({ ...common, resolver, destinationAt });
+    binding = resolveCanaryQmdRuntimeBinding({ ...common, resolver: pinnedResolver(), destinationAt });
   }
   check(binding.destinationFile === note, "destination mismatch");
   const { collection } = binding;

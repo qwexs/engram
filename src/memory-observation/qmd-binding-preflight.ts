@@ -73,6 +73,26 @@ function registrySliceDigest(registry: QmdGlobalRegistry, workspaceId: string): 
 }
 
 export function preflightCanaryQmdBinding(input: QmdBindingPreflightInput): QmdBindingPreflightResult {
+  return preflightBinding(input, "*.md");
+}
+
+// Coordinator recovery only. Worker callers cannot opt into a recursive mask.
+export function preflightForegroundMainRecovery(
+  input: QmdBindingPreflightInput,
+  resolver: MemoryObservationQmdResolverV1,
+): QmdBindingPreflightResult {
+  const split = splitCanonicalSessionKey(input.runtimeSessionKey);
+  if (!split || input.runtimeSessionKey !== `agent:${split.agentId}:main`) fail("not canonical main");
+  const config = JSON.parse(readFileSync(join(input.workspace, "engram.json"), "utf8"));
+  if ((config.workspace?.id ?? config.agent?.replace(/^agent-/, "")) !== split.agentId
+    || config.qmd?.collection !== input.qmdCollection) fail("not the owned primary");
+  const pinned = readPinnedManifest(input.workspace, split.agentId, resolver);
+  const registry = normalizeManifest(input.manifest);
+  if (registrySliceDigest(registry, split.agentId) !== pinned.workspaceRegistryDigest) fail("registry drift");
+  return preflightBinding(input, "**/*.md");
+}
+
+function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.md"): QmdBindingPreflightResult {
   const workspace = resolve(input.workspace);
   if (resolve(input.context.workspace) !== workspace) fail("workspace mismatch");
   const registry = normalizeManifest(input.manifest);
@@ -90,7 +110,7 @@ export function preflightCanaryQmdBinding(input: QmdBindingPreflightInput): QmdB
   if (!matchingWorkspace) fail("wrong owner/workspace");
   if (realpathSync(matchingWorkspace.path) !== realpathSync(workspace)) fail("wrong owner/workspace");
   if (!input.context.policy.ownedCollections.includes(collection) || !matchingWorkspace.readableCollections.includes(collection)) fail("collection not readable/owned");
-  if (entry.mask !== "*.md") fail("wrong mask");
+  if (entry.mask !== mask) fail("wrong mask");
   if (!existsSync(entry.path) || isSymlink(entry.path)) fail("symlink root escape");
   const split = splitCanonicalSessionKey(nonEmpty(input.runtimeSessionKey, "runtimeSessionKey"));
   if (!split) fail("invalid runtimeSessionKey");

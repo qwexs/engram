@@ -496,7 +496,8 @@ const agentId = agentIdRaw.replace(/^agent-/, '');
 if (gatewayProfileId !== undefined) {
   const id = engramConfig.workspace?.id;
   if (!id || id === 'main'
-    || Object.values(registry.domains).some(entry => entry?.gatewayProfileId === gatewayProfileId)) {
+    || Object.values(registry.domains).some(entry =>
+      entry?.gatewayProfileId === gatewayProfileId || entry?.sessionRoute?.sender === gatewayProfileId)) {
     throw new Error("--gateway-profile requires a unique personal profile and --session-domain outside main");
   }
 }

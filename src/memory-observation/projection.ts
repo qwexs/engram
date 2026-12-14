@@ -43,13 +43,13 @@ export function projectSessionIndex(workspace: string, workspaceId: string, name
   }
   const registry = readSessionDomains(workspace, workspaceId);
   const bindings: MemoryObservationBindingV1[] = [];
-  const profiles = new Map<string, { id: string; keys: string[] }>();
+  const profiles = new Map<string, { id: string; keys: string[]; routeRef?: string }>();
   for (const name of names) {
     const domain = registry.domain(name);
     if (!domain) continue;
     if (domain.gatewayProfileId) {
       if (!domain.keys.every(key => isProfileSession(key, workspaceId))) throw new Error("invalid personal session key");
-      profiles.set(name, { id: domain.gatewayProfileId, keys: domain.keys });
+      profiles.set(name, { id: domain.gatewayProfileId, keys: domain.keys, routeRef: domain.routeRef });
     } else {
       for (const key of domain.keys) bindings.push(projectBinding(workspaceId, name, key));
     }
@@ -59,7 +59,8 @@ export function projectSessionIndex(workspace: string, workspaceId: string, name
   function lookup(key: string) {
     const name = registry.owners.get(key);
     const profile = name && profiles.get(name);
-    return profile ? { ...projectBinding(workspaceId, name, key), gatewayProfileId: profile.id } : null;
+    return profile ? { ...projectBinding(workspaceId, name, key), gatewayProfileId: profile.id,
+      ...(profile.routeRef ? { routeRef: profile.routeRef } : {}) } : null;
   }
   return { bindings, profiles, lookup };
 }
@@ -77,6 +78,7 @@ export type MemoryObservationQmdResolverV1 = {
 export type MemoryObservationBindingV1 = {
   runtimeSessionKey: string;
   gatewayProfileId?: string;
+  routeRef?: string;
   scopeClass: "self" | "managers" | "company" | "project";
   scopeId: string;
   requireOwner: boolean;

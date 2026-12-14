@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -156,4 +156,105 @@ test("a missing active key cannot fall back to another user message", async () =
     messagesByIdempotencyKey: new Map([["previous:user", row.message]]),
   }));
   expect(result).toBeUndefined();
+});
+
+const alphaRef = "a".repeat(32), betaRef = "b".repeat(32);
+const routed = (ref: string) => ({ type: "dev-project", sessionRoute: { sender: "space", ref } });
+function stamp(t: ReturnType<typeof turn>, ref: string, sessionId = t.ctx.sessionId) {
+  const nonce = "0".repeat(24);
+  const check = createHash("sha256").update(JSON.stringify([ref, nonce, t.ctx.sessionKey, sessionId])).digest("hex").slice(0, 32);
+  t.ctx.runId = `d1-${ref}-${nonce}-${check}`;
+  t.row.idempotencyKey = t.row.message.idempotencyKey = t.ctx.runId + ":user";
+}
+
+test("personal profiles keep arbitrary run IDs even when a different sender uses routes", async () => {
+  const { write } = fixture();
+  write({ alpha: { type: "dev-project", gatewayProfileId: "alice" }, beta: routed(betaRef) });
+  const t = turn("alice");
+  stamp(t, betaRef);
+  const proof = await t.check("enroll");
+  expect(proof?.domainName).toBe("alpha");
+  enrollSession(proof!, () => {});
+  expect((await t.check("deliver"))?.domainName).toBe("alpha");
+});
+
+test("shared sender needs the exact route on enrollment, delivery and completion", async () => {
+  const { write, read } = fixture();
+  write({ alpha: routed(alphaRef), beta: routed(betaRef) });
+  const t = turn("space");
+  const complete = () => {
+    const { runId, sessionId } = t.ctx;
+    const response = { role: "assistant", stopReason: "stop", __openclaw: { runId } };
+    return confirmedProfile(t.runtime, { success: true, runId, messages: [t.row.message, response] },
+      { ...t.ctx, turnTainted: false, completedTurn: { entryId: "final", sessionId } }, "complete",
+      async (target, query) => ({ ...await t.readFacts(target, query), sourceEvents: [{ id: "final", message: response }] }));
+  };
+  expect(await t.check("enroll")).toBeUndefined();
+  stamp(t, "e".repeat(32));
+  expect(await t.check("enroll")).toBeUndefined();
+  stamp(t, alphaRef, randomUUID());
+  expect(await t.check("enroll")).toBeUndefined();
+  const other = turn("outside");
+  stamp(other, alphaRef);
+  expect(await other.check("enroll")).toBeUndefined();
+  stamp(t, alphaRef);
+  const proof = (await t.check("enroll"))!;
+  enrollSession(proof, () => {});
+  expect((await t.check("deliver"))?.domainName).toBe("alpha");
+  expect((await complete())?.domainName).toBe("alpha");
+  stamp(t, betaRef);
+  expect(await t.check("deliver")).toBeUndefined();
+  expect(await complete()).toBeUndefined();
+  stamp(t, alphaRef);
+  t.ctx.sessionId = t.entry.sessionId = randomUUID();
+  expect(await t.check("deliver")).toBeUndefined();
+  expect(await complete()).toBeUndefined();
+  stamp(t, alphaRef);
+  expect((await t.check("deliver"))?.domainName).toBe("alpha");
+  const { alpha, beta } = read().domains;
+  write({ alpha: { ...alpha, enabled: false }, beta });
+  expect(await t.check("deliver")).toBeUndefined();
+  expect(await complete()).toBeUndefined();
+  expect(() => dailyNoteDirectory(workspace, t.ctx.sessionKey)).toThrow("inactive");
+});
+
+test("shared sender keeps routed sessions out of the static Worker limit", async () => {
+  const { write, read } = fixture();
+  write({ alpha: routed(alphaRef), beta: routed(betaRef) });
+  const turns = Array.from({ length: 25 }, () => turn("space"));
+  for (const [i,t] of turns.entries()) {
+    stamp(t, i % 2 ? betaRef : alphaRef);
+    enrollSession((await t.check("enroll"))!, () => {});
+  }
+  const load = () => projectSessionIndex(workspace, "team", ["alpha", "beta"]);
+  const index = load();
+  expect(index.bindings).toEqual([]);
+  for (const [i,t] of turns.entries()) {
+    expect(index.lookup(t.ctx.sessionKey)?.scopeId).toBe("domain:team:" + (i % 2 ? "beta" : "alpha"));
+  }
+  const { alpha, beta } = read().domains;
+  write({ alpha: { ...alpha, enabled: false }, beta });
+  expect(load().lookup(turns[0].ctx.sessionKey)).toBeNull();
+  expect(load().lookup(turns[1].ctx.sessionKey)?.scopeId).toBe("domain:team:beta");
+});
+
+test("invalid routes and mixed sender assignments fail closed, including archived claims", async () => {
+  const { write, read } = fixture();
+  const alpha = routed(alphaRef), beta = routed(betaRef);
+  for (const invalid of [
+    { ...alpha, archived: true }, routed("short"), { ...beta, gatewayProfileId: "bob" },
+    { type: "dev-project", gatewayProfileId: "space" },
+    { ...beta, sessionRoute: { sender: "gateway-owner", ref: betaRef } },
+    { ...beta, sessionKeys: ["agent:team:thread:1"] },
+  ]) {
+    write({ alpha, beta: invalid });
+    expect(() => projectSessionIndex(workspace, "team", ["alpha"])).toThrow();
+  }
+  write({ alpha, beta });
+  const t = turn("space");
+  stamp(t, alphaRef);
+  const proof = (await t.check("enroll"))!;
+  write({ alpha: beta, beta: alpha });
+  enrollSession(proof, () => {});
+  expect(read().domains.alpha.sessionKeys).toBeUndefined();
 });

@@ -15,6 +15,7 @@ export function isProjectSession(key: string, agentId: string): boolean {
 
 type DomainEntry = {
   type?: unknown; topic?: unknown; group?: unknown; peer?: unknown;
+  sessionRoute?: { sender: string; ref: string };
   archived?: unknown; pending?: unknown; enabled?: unknown; sessionKeys?: unknown; gatewayProfileId?: unknown;
 };
 
@@ -51,12 +52,25 @@ export function readSessionDomains(workspace: string, agentId: string) {
   }
   const { domains } = registry;
   const profiles = new Map<string, string | null>();
+  const routes = new Map<string, string>();
   const owners = new Map<string, string | null>();
   for (const [name, entry] of Object.entries(domains)) {
     const id = entry?.gatewayProfileId;
     if (validGatewayProfile(id)) profiles.set(id, profiles.has(id) ? null : name);
+    const route = entry?.sessionRoute;
+    if (route !== undefined) {
+      if (!route || id !== undefined || agentId === "main" || !validGatewayProfile(route.sender)
+        || typeof route.ref !== "string" || !/^[a-f0-9]{32}$/.test(route.ref) || routes.has(route.ref)
+        || !projectSessionKeys(entry, agentId).every(key => isProfileSession(key, agentId)))
+        throw new Error("invalid or ambiguous project session route");
+      routes.set(route.ref, name);
+    }
     if (!Array.isArray(entry?.sessionKeys)) continue;
     for (const key of entry.sessionKeys) owners.set(key, owners.has(key) ? null : name);
+  }
+  // A shared sender can never fall back to a single personal domain.
+  for (const name of routes.values()) {
+    if (profiles.has(domains[name].sessionRoute!.sender)) throw new Error("mixed project sender");
   }
   function domain(domainName: string) {
     const entry = domains[domainName];
@@ -66,13 +80,14 @@ export function readSessionDomains(workspace: string, agentId: string) {
     if (keys.some(key => owners.get(key) !== domainName)) throw new Error("ambiguous project session binding");
     const domainDir = join(root, domainName);
     if (realpathSync(domainDir) !== domainDir) throw new Error("non-canonical project domain");
+    if (entry.sessionRoute) return { keys, domainDir, gatewayProfileId: entry.sessionRoute.sender, routeRef: entry.sessionRoute.ref };
     const id = entry.gatewayProfileId;
     if (id === undefined) return { keys, domainDir };
     if (!validGatewayProfile(id) || profiles.get(id) !== domainName || agentId === "main")
       throw new Error("invalid or ambiguous project profile binding");
     return { keys, domainDir, gatewayProfileId: id };
   }
-  return { owners, domain, profiles, registry };
+  return { owners, domain, profiles, routes, registry };
 }
 
 export function resolveSessionDomain(workspace: string, agentId: string, key: string) {
@@ -85,6 +100,7 @@ export function resolveSessionDomain(workspace: string, agentId: string, key: st
   if (!domain) throw new Error("inactive project session binding");
   return { domainName, domainDir: domain.domainDir,
     ...(domain.gatewayProfileId ? { gatewayProfileId: domain.gatewayProfileId } : {}),
+    ...(domain.routeRef ? { routeRef: domain.routeRef } : {}),
     domainType: "dev-project" as const, kgEntity: null };
 }
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isProfileSession, readSessionDomains, validGatewayProfile } from "../src/domain-sessions.ts";
@@ -19,7 +20,7 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
   const workspace = realpathSync(workspaceDir);
   if (workspace !== realpathSync(runtime.agent.resolveAgentWorkspaceDir(runtime.config.current(), agentId))) return;
   const registry = readSessionDomains(workspace, agentId);
-  if (!registry.profiles.size || registry.owners.has(sessionKey) !== (purpose !== "enroll")) return;
+  if ((!registry.profiles.size && !registry.routes.size) || registry.owners.has(sessionKey) !== (purpose !== "enroll")) return;
   const bound = registry.owners.get(sessionKey);
   if (purpose !== "enroll" && (!bound || !registry.domain(bound)?.gatewayProfileId)) return;
   if (JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8")).workspace?.id !== agentId) return;
@@ -53,8 +54,16 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
   if (message?.provenance?.kind !== "external_user" || sender?.type !== "profile" || !validGatewayProfile(sender.id)
     || origin?.operatorProfileId !== sender.id || origin.sessionKey !== sessionKey || origin.chatType !== "direct"
     || origin.delegatedCreatorProfileId !== undefined) return;
-  const domainName = registry.profiles.get(sender.id);
-  if (!domainName || (bound ? bound !== domainName : !registry.domain(domainName))) return;
+  // The trusted ingress chooses the route. This checksum only detects a
+  // mismatched session or submission, it does not authenticate a caller.
+  const ticket = registry.profiles.has(sender.id) ? null : /^d1-([a-f0-9]{32})-([a-f0-9]{24})-([a-f0-9]{32})$/.exec(runId);
+  const routeRef = ticket?.[1];
+  if (ticket && createHash("sha256").update(JSON.stringify([routeRef, ticket[2], sessionKey, sessionId]))
+    .digest("hex").slice(0, 32) !== ticket[3]) return;
+  const domainName = routeRef ? registry.routes.get(routeRef) : registry.profiles.get(sender.id);
+  if (!domainName || (bound && bound !== domainName)) return;
+  const domain = registry.domain(domainName);
+  if (!domain || domain.gatewayProfileId !== sender.id || domain.routeRef !== routeRef) return;
 
   // Read ownership last, including explicit transfers after creation.
   const entry = await runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey, readConsistency: "latest" });
@@ -64,5 +73,6 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
     || creator?.source !== "profile" || creator.type !== "human" || creator.delegatedBy || creator.id !== sender.id
     || owner?.type !== "human" || owner.id !== sender.id || owner.delegatedBy) return;
   return { workspace, agentId, sessionKey, domainName, profileId: sender.id,
+    ...(routeRef ? { routeRef } : {}),
     ...(final ? { turn: { messageId, message, response } } : {}) };
 }

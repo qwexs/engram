@@ -164,8 +164,8 @@ test("project sessions share domain memory, keep exact receipt identities and ne
   save(a, "violet-marker");
   save(c, "other-marker");
   const owner = new ContextDeliveryOwner({ stateRoot, resolveAgentWorkspaceDir: () => workspace });
-  const read = (key: string, profile?: string) => owner.prepare({}, { agentId, sessionKey: key, workspaceDir: workspace,
-    trigger: "user", channel: "openclaw", runId: "probe", contextTokenBudget: 32000 }, profile);
+  const read = (key: string, profile?: string, ref?: string) => owner.prepare({}, { agentId, sessionKey: key, workspaceDir: workspace,
+    trigger: "user", channel: "openclaw", runId: "probe", contextTokenBudget: 32000 }, profile, ref);
   expect(read(a).context).toBeNull();
   const { policyDigest, ...base } = policy("shadow");
   write(join(workspace, DELIVERY_OWNER_POLICY_RELATIVE_PATH), sealDeliveryOwnerPolicy({ ...base, mode: "canary", canarySessionKeys: [a, b] }));
@@ -191,6 +191,14 @@ test("project sessions share domain memory, keep exact receipt identities and ne
   expect(read(a).context).toBeNull();
   expect(read(a, "bob").context).toBeNull();
   expect(read(a, "alice").context).toContain("violet-marker");
+  const shared = "agent:team:dashboard:" + randomUUID(), ref = "a".repeat(32);
+  write(join(workspace, "memory/domains/registry.json"), {
+    domains: { alpha: { type: "dev-project", sessionRoute: { sender: "space", ref }, sessionKeys: [shared] } },
+  });
+  expect(read(shared, "space").context).toBeNull();
+  expect(read(shared, "space", "b".repeat(32)).context).toBeNull();
+  expect(read(shared, "space", ref).context).toContain("violet-marker");
+  expect(JSON.stringify(read(shared, "space", ref))).not.toContain(ref);
   for (const invalid of [{ archived: true }, { enabled: false }, { pending: true }, { sessionKeys: [a, a] }]) {
     write(join(workspace, "memory/domains/registry.json"), { domains: { alpha: { type: "dev-project", sessionKeys: [a], ...invalid } } });
     expect(read(a).context).toBeNull();

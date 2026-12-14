@@ -422,13 +422,16 @@ function workspaceAdapter(api: any, active: ActiveWorkspace) {
 async function completeProfileTurn(api: any, event: any, context: any, binding: MemoryObservationBindingV1) {
   try {
     const profile = await confirmedProfile(api.runtime, event, context, "complete");
-    if (!profile?.turn || profile.profileId !== binding.gatewayProfileId) return;
-    const { messageId, message, response } = profile.turn;
+    if (!profile?.turn || profile.profileId !== binding.gatewayProfileId || profile.routeRef !== binding.routeRef) return;
+    const { message, response } = profile.turn;
+    // Keep the routing reference out of the evidence sent to the evaluator.
+    const messageId = profile.routeRef ? createHash("sha256").update(profile.turn.messageId).digest("hex") : profile.turn.messageId;
     const { sessionKey, sessionId, runId } = context;
     const active = activeWorkspace(api, sessionKey);
     if (!active || active.workspaceId !== profile.agentId || active.workspace !== profile.workspace) return;
     const live = memoryObservationBinding(active.projection, sessionKey);
-    if (live?.gatewayProfileId !== profile.profileId || live?.scopeId !== `domain:${profile.agentId}:${profile.domainName}`) return;
+    if (live?.gatewayProfileId !== profile.profileId || live.routeRef !== profile.routeRef
+      || live.scopeId !== `domain:${profile.agentId}:${profile.domainName}`) return;
     if (generation.signal.aborted) return;
     const adapter = workspaceAdapter(api, active);
     const channel = "openclaw";

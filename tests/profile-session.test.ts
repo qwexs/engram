@@ -31,7 +31,7 @@ function turn(id = "alice") {
   const origin: any = { operatorProfileId: id, chatType: "direct", sessionKey };
   const row = { entryId: "exact", idempotencyKey: ctx.runId + ":user", message: { role: "user", idempotencyKey: ctx.runId + ":user",
     provenance: { kind: "external_user" }, __openclaw: { chatSendDelivery: { deliver: false }, senderIdentity: { type: "profile", id }, requesterOrigin: origin } } };
-  const runtime = { version: "2026.12.10", config: { current: () => ({}) }, agent: {
+  const runtime = { config: { current: () => ({}) }, agent: {
     resolveAgentWorkspaceDir: () => workspace, session: { getSessionEntryAsync: async () => entry },
   } };
   const readFacts = async (target: object, query: any) => {
@@ -96,8 +96,9 @@ test("only exact persisted external turns with the current personal profile qual
   const { check, runtime, row, ctx } = turn();
   expect(await check("enroll", { currentUserMessageId: "wrong" })).toBeUndefined();
   expect((await check("enroll", { currentUserMessageId: "exact" }))?.profileId).toBe("alice");
-  runtime.version = "other";
-  expect(await check("enroll")).toBeUndefined();
+  Object.assign(runtime, { version: "other" });
+  expect((await check("enroll"))?.profileId).toBe("alice");
+  expect(await check("enroll", { currentUserMessageId: "previous:user" })).toBeUndefined();
   expect((await check("enroll", { currentUserMessageId: row.idempotencyKey }))?.profileId).toBe("alice");
   ctx.trigger = "cron";
   expect(await check("enroll", { currentUserMessageId: "exact" })).toBeUndefined();

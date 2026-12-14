@@ -11,7 +11,7 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
     return sdk.withSessionTranscriptWrite(target, (storage: any) => storage.readMessageFacts(query));
   }) {
   const { agentId, sessionKey, sessionId, workspaceDir, runId } = ctx;
-  if (ctx.trigger !== "user" || ctx.incognito || !sessionId || !runId
+  if (ctx.trigger !== "user" || ctx.incognito || !sessionId || typeof runId !== "string" || !runId
     || !isProfileSession(sessionKey, agentId)) return;
   const final = purpose === "complete" ? ctx.completedTurn : undefined;
   if (purpose === "complete" && (event.success !== true || event.runId !== runId || ctx.turnTainted !== false
@@ -28,8 +28,7 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
   // currentUserMessageId must agree with the key or the SDK entry anchor.
   const current = event.currentUserMessageId;
   if (current !== undefined && (typeof current !== "string" || !current)) return;
-  const messageId = runtime.version === "2026.12.10" ? runId + ":user" : current;
-  if (typeof messageId !== "string" || !messageId) return;
+  const messageId = runId + ":user";
   const facts = await readFacts({ agentId, sessionKey, sessionId }, {
     idempotencyKeys: [messageId], activeBranchOnly: true, ...(final && { sourceRunId: runId }),
   });

@@ -12,6 +12,14 @@ bun scripts/add-domain.js --workspace "$workspace" --type dev-project --domain a
   --session-key agent:team:thread:two
 ```
 
+Если первой сессии ещё нет, убедитесь, что в `bun scripts/add-domain.js --help` есть параметр `--session-domain`. Прежние версии могут проигнорировать неизвестный параметр и создать также общую коллекцию. Подготовьте домен один раз в том же рабочем каталоге.
+
+```bash
+bun scripts/add-domain.js --workspace "$workspace" --type dev-project --domain atlas --session-domain
+```
+
+Команда регистрирует только `domain-atlas`, сохраняет права метадоменов и оставляет `sessionKeys` незаданным. При ошибке регистрации QMD исправьте причину и повторите команду. Если домен уже существует, не запускайте создание повторно. Подготовка не выдаёт права поиска и не запускает Worker. Для первого включения Worker нужен подтверждённый ключ.
+
 У существующего домена добавьте или измените только поле `sessionKeys` в его записи в `memory/domains/registry.json`. Сохраните прочие поля и файлы. Повторный запуск создания домена не нужен.
 
 ```json

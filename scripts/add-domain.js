@@ -5,7 +5,7 @@
 
 import { projectSessionKeys } from "../src/domain-sessions.ts";
 import { parseArgs } from 'node:util';
-import { mkdirSync, readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, realpathSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { findLatestDailyNoteWithContent, parseMarkdownSections, buildAutoDerivedStatus } from './_lib/auto-derive-status.js';
 import { join, resolve, dirname, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import { buildDomainPayload } from '../hooks/_lib/domain-inject.ts';
 const { values: args } = parseArgs({
   options: {
     'domain': { type: 'string' },
+    'session-domain': { type: 'boolean', default: false },
     'session-key': { type: 'string', multiple: true },
     'workspace': { type: 'string' },
     'description': { type: 'string', default: '' },
@@ -50,6 +51,7 @@ Usage:
 Options:
   --domain <name>            Имя домена (латиница, дефисы)
   --workspace <absolute>     Целевой workspace; по умолчанию текущий каталог.
+  --session-domain           Подготовить dev-project с одной коллекцией до первой сессии.
   --session-key <key>        Полный ключ сессии dev-project. Можно повторять.
   --description <text>       Описание домена
   --type <type>              Тип домена:
@@ -141,6 +143,13 @@ const createTelegramTopic = args['create-telegram-topic'];
 const telegramChatIdArg = args['telegram-chat-id'];
 const telegramIconColor = args['telegram-icon-color'];
 const pending = args.pending;
+const sessionKeys = args['session-key'];
+const prepareSessionDomain = args['session-domain'];
+const sessionDomain = prepareSessionDomain || Boolean(sessionKeys);
+if (prepareSessionDomain && (domainType !== 'dev-project' || pending || topicArg || args.peer || args.group || sessionKeys)) {
+  console.error('❌ --session-domain требует dev-project без привязок и без --pending.');
+  process.exit(1);
+}
 if (args.workspace && !isAbsolute(args.workspace)) {
   console.error('❌ --workspace должен быть абсолютным путём.');
   process.exit(1);
@@ -379,12 +388,15 @@ if (await Bun.file(join(domainDir, 'README.md')).exists()) {
 
 // Preflight registry and uniqueness before scaffold writes
 const registryPath = join(domainsDir, 'registry.json');
+async function readRegistryText() {
+  const registryFile = Bun.file(registryPath);
+  return await registryFile.exists() ? registryFile.text() : null;
+}
+let registryText;
 let registry = { domains: {} };
 try {
-  const registryFile = Bun.file(registryPath);
-  if (await registryFile.exists()) {
-    registry = JSON.parse(await registryFile.text());
-  }
+  registryText = await readRegistryText();
+  if (registryText !== null) registry = JSON.parse(registryText);
 } catch (error) {
   console.error(`❌ Invalid domain registry: ${error.message}`);
   process.exit(1);
@@ -400,6 +412,10 @@ if (!registry || typeof registry !== 'object' || Array.isArray(registry)
 }
 if (registry.domains === undefined || Array.isArray(registry.domains)) {
   registry.domains = {};
+}
+if (prepareSessionDomain && Object.hasOwn(registry.domains, domain)) {
+  console.error(`❌ Домен "${domain}" уже есть в реестре.`);
+  process.exit(1);
 }
 
 // Проверка дублей topic-привязки: один топик = один домен
@@ -470,7 +486,6 @@ const engramConfig = readEngramConfig();
 // "agent-" перед {{AGENT_ID}} только для собственного daily-note пути.
 const agentIdRaw = engramConfig.agent || engramConfig.agentId || process.env.ENGRAM_AGENT_ID || 'agent-main';
 const agentId = agentIdRaw.replace(/^agent-/, '');
-const sessionKeys = args['session-key'];
 if (sessionKeys) {
   projectSessionKeys({ type: domainType, sessionKeys }, engramConfig.workspace?.id ?? agentId);
   if (Object.values(registry.domains).some(entry => sessionKeys.some(key => entry?.sessionKeys?.includes(key)))) {
@@ -540,6 +555,20 @@ if (rendered.has('agents.md')) {
     });
   } catch (error) {
     console.error(`❌ Instructions preflight failed: ${error.message}`);
+    process.exit(1);
+  }
+}
+const domainCollection = { name: `domain-${domain}`, path: domainDir, label: `domain-${domain}` };
+// Register first so a QMD failure leaves no README or registry entry blocking a retry.
+if (prepareSessionDomain) {
+  mkdirSync(domainDir, { recursive: true });
+  if (realpathSync(domainDir) !== join(realpathSync(WORKSPACE), 'memory', 'domains', domain) || readdirSync(domainDir).length) {
+    console.error(`❌ Для домена "${domain}" нужен пустой каталог без перенаправления.`);
+    process.exit(1);
+  }
+  await registerCollection(domainCollection);
+  if (await readRegistryText() !== registryText) {
+    console.error('❌ Реестр изменился во время регистрации QMD. Повторите команду.');
     process.exit(1);
   }
 }
@@ -653,10 +682,10 @@ console.log(`  ✅ registry.json (${registryBits.join(', ')})`);
 // Register QMD collections through the typed provisioning core. Registration
 // never performs qmd update or embed; freshness is a coordinator concern.
 const collectionsToRegister = [
-  ...(sessionKeys ? [] : [{ name: 'domains', path: join(WORKSPACE, 'memory', 'domains'), label: 'shared domains' }]),
-  { name: `domain-${domain}`, path: join(WORKSPACE, 'memory', 'domains', domain), label: `domain-${domain}` },
+  ...(sessionDomain ? [] : [{ name: 'domains', path: domainsDir, label: 'shared domains' }]),
+  ...(prepareSessionDomain ? [] : [domainCollection]),
 ];
-if (kgEntity && !sessionKeys) {
+if (kgEntity && !sessionDomain) {
   const entityPath = join(WORKSPACE, 'life', kgEntity);
   if (existsSync(entityPath)) {
     collectionsToRegister.push({ name: `life-projects-${domain}`, path: entityPath, label: `life-projects-${domain}` });
@@ -664,7 +693,7 @@ if (kgEntity && !sessionKeys) {
     console.log(`Note: KG entity '${kgEntity}' does not exist yet — collection skipped. Create life/${kgEntity}/ and re-run add-domain to populate.`);
   }
 }
-for (const entry of collectionsToRegister) {
+async function registerCollection(entry) {
   try {
     const provision = await addQmdCollection({
       workspace: WORKSPACE,
@@ -675,9 +704,15 @@ for (const entry of collectionsToRegister) {
     if (!provision.ok) throw new Error(provision.stderr.trim() || `QMD exited ${provision.exitCode}`);
     console.log(`QMD collection registered: ${entry.label}`);
   } catch (error) {
+    if (prepareSessionDomain) {
+      console.error(`❌ QMD: ${error.message}`);
+      process.exit(1);
+    }
     console.log(`QMD collection not registered (${entry.label}): ${error.message}`);
   }
 }
+
+for (const entry of collectionsToRegister) await registerCollection(entry);
 
 // === Auto-propagate QMD collections to meta-domains ===
 // When a new domain is created, its QMD collection names should be added
@@ -687,7 +722,7 @@ const newCollections = [`domain-${domain}`];
 if (kgEntity) newCollections.push(`life-projects-${domain}`);
 let propagated = 0;
 for (const [name, entry] of Object.entries(registry.domains || {})) {
-  if (!sessionKeys && entry.metaDomain === true && name !== domain && domainType !== 'meta-domain' && Array.isArray(entry.qmdCollections)) {
+  if (!sessionDomain && entry.metaDomain === true && name !== domain && domainType !== 'meta-domain' && Array.isArray(entry.qmdCollections)) {
     const added = [];
     for (const col of newCollections) {
       if (!entry.qmdCollections.includes(col)) {
@@ -725,10 +760,12 @@ console.log(`
    Тип:          ${domainType}${kgEntity ? `\n   KG Entity:    ${kgEntity}` : ''}${topicBinding ? `\n   Топик:        ${topicBinding.chatId}:${topicBinding.topicId}` : ''}${peerBinding ? `\n   DM:           ${peerBinding.chatId}` : ''}${groupBinding ? `\n   Группа:       ${groupBinding.chatId}` : ''}
    Описание:     ${description}
    Путь:         memory/domains/${domain}/
-   QMD:          ${topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
+   QMD:          ${prepareSessionDomain ? domainCollection.name : topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
 
 Использование:
-${sessionKeys ? `  Сессий: ${sessionKeys.length}. Общая коллекция: domain-${domain}.
+${prepareSessionDomain ? `  Сессий пока нет. Проверь права поиска в коллекции.
+  После первого чата добавь полный ключ в sessionKeys и проверь Worker по references/domain-sessions.md.`
+  : sessionKeys ? `  Сессий: ${sessionKeys.length}. Общая коллекция: domain-${domain}.
   Передавай полный ключ в daily-note-append --session.
   Проверь контекст и Worker по references/domain-sessions.md.`
   : ['topic-thread', 'peer-direct', 'group-direct', 'meta-domain'].includes(domainType)

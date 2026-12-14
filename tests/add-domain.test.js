@@ -1,10 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildDomainPayload } from "../hooks/_lib/domain-inject.ts";
 import { resolveDomainContextSource } from "../src/context-delivery/source-adapters.ts";
 import { parseCanonicalSessionKey, renderedDeliverySourceBytes } from "../src/context-delivery/contracts.ts";
+import { configuredProjectSessions } from "../src/memory-observation/projection.ts";
 import { splitCanonicalSessionKey } from "../src/session-key.ts";
 
 const ENGRAM_DIR = join(import.meta.dir, "..");
@@ -29,7 +30,7 @@ afterEach(() => {
   }
 });
 
-function runAddDomain(args = []) {
+function runAddDomain(args = [], env = {}) {
   const proc = Bun.spawnSync(
     ["bun", ADD_DOMAIN, ...args],
     {
@@ -39,6 +40,7 @@ function runAddDomain(args = []) {
         ENGRAM_WORKSPACE: workspace,
         // Never let tests fall back to the operator's production QMD index.
         ENGRAM_QMD: FAKE_QMD,
+        ...env,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -548,16 +550,109 @@ describe("add-domain.js — meta-domain validation", () => {
   });
 });
 
-test("many session keys register one collection and do not widen meta-domain access", async () => {
-  await Bun.write(join(workspace, "engram.json"), JSON.stringify({ agent: "agent-team", workspace: { id: "team" } }));
-  await Bun.write(join(workspace, "memory/domains/registry.json"), JSON.stringify({
-    domains: { shared: { type: "meta-domain", metaDomain: true, qmdCollections: ["shared"] } },
-  }));
-  const keys = ["agent:team:thread:1", "agent:team:thread:2"];
-  const result = runAddDomain(["--domain", "alpha", ...keys.flatMap(key => ["--session-key", key])]);
-  expect(result.exitCode).toBe(0);
-  expect(readRegistry().domains.alpha.sessionKeys).toEqual(keys);
-  expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared"]);
-  expect(result.stdout.match(/QMD collection (?:not )?registered/g)).toHaveLength(1);
-  expect(result.stdout).toContain("domain-alpha");
+describe("project session domain provisioning", () => {
+  const args = ["--domain", "alpha", "--type", "dev-project", "--session-domain"];
+  const registryPath = () => join(workspace, "memory/domains/registry.json");
+  const qmd = () => ({
+    ENGRAM_QMD: process.execPath,
+    FAKE_QMD_LOG: join(workspace, "qmd.log"),
+    XDG_CACHE_HOME: join(workspace, "cache"),
+  });
+
+  beforeEach(async () => {
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify({
+      agent: "agent-team", workspace: { id: "team" },
+      qmd: { index: "lab", collections: ["domain-alpha"], commandArgs: [join(import.meta.dir, "fixtures/fake-qmd.js")] },
+    }));
+    await Bun.write(registryPath(), JSON.stringify({
+      domains: { shared: { type: "meta-domain", metaDomain: true, qmdCollections: ["shared"] } },
+    }));
+  });
+
+  test("many session keys register one collection and do not widen meta-domain access", () => {
+    const keys = ["agent:team:thread:1", "agent:team:thread:2"];
+    const result = runAddDomain(["--domain", "alpha", ...keys.flatMap(key => ["--session-key", key])], qmd());
+    expect(result.exitCode).toBe(0);
+    expect(readRegistry().domains.alpha.sessionKeys).toEqual(keys);
+    expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared"]);
+    expect(JSON.parse(readFileSync(qmd().FAKE_QMD_LOG, "utf8"))).toContain("domain-alpha");
+  });
+
+  test("registers only the domain collection, then accepts real keys in the same domain", async () => {
+    mkdirSync(join(workspace, "life/projects/alpha"), { recursive: true });
+    const result = runAddDomain([...args, "--kg-entity", "projects/alpha"], qmd());
+    expect(result.exitCode).toBe(0);
+    const registry = readRegistry();
+    expect(registry.domains.shared.qmdCollections).toEqual(["shared"]);
+    expect(registry.domains.alpha.sessionKeys).toBeUndefined();
+    expect(configuredProjectSessions(workspace, "team", ["alpha"])).toEqual([]);
+    expect(JSON.parse(readFileSync(qmd().FAKE_QMD_LOG, "utf8"))).toEqual([
+      "--index", "lab", "collection", "add", join(workspace, "memory/domains/alpha"),
+      "--name", "domain-alpha", "--mask", "**/*.md",
+    ]);
+    const keys = ["agent:team:thread:1", "agent:team:thread:2"];
+    registry.domains.alpha.sessionKeys = keys;
+    await Bun.write(registryPath(), JSON.stringify(registry));
+    const bindings = configuredProjectSessions(workspace, "team", ["alpha"]);
+    expect(bindings.map(b => b.runtimeSessionKey)).toEqual(keys);
+    expect(bindings.every(b => b.scopeId === "domain:team:alpha")).toBe(true);
+  });
+
+  test("failed registration leaves preparation retryable", () => {
+    const before = readRegistry();
+    const result = runAddDomain(args, { ...qmd(), FAKE_QMD_MODE: "non-zero" });
+    expect(result.exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(before);
+    expect(runAddDomain(args, qmd()).exitCode).toBe(0);
+    expect(readRegistry().domains.alpha.type).toBe("dev-project");
+  });
+
+  test("legacy dev-project still registers shared collections and updates meta-domains", () => {
+    expect(runAddDomain(["--domain", "alpha"], qmd()).exitCode).toBe(0);
+    expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared", "domain-alpha"]);
+    const calls = readFileSync(qmd().FAKE_QMD_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(call => call[call.indexOf("--name") + 1])).toEqual(["domains", "domain-alpha"]);
+  });
+
+  test("does not adopt a nonempty directory or replace existing bindings", async () => {
+    await Bun.write(join(workspace, "memory/domains/alpha/notes.md"), "existing");
+    expect(runAddDomain(args, qmd()).exitCode).not.toBe(0);
+    const registry = readRegistry();
+    registry.domains.beta = { type: "dev-project", sessionKeys: ["agent:team:thread:1"] };
+    await Bun.write(registryPath(), JSON.stringify(registry));
+    expect(runAddDomain(["--domain", "beta", "--session-domain"], qmd()).exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(registry);
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
+  });
+
+  test("refuses a redirected domain before registration", () => {
+    const other = join(workspace, "other");
+    mkdirSync(other);
+    symlinkSync(other, join(workspace, "memory/domains/alpha"), "junction");
+    expect(runAddDomain(args, qmd()).exitCode).not.toBe(0);
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
+    expect(existsSync(join(other, "README.md"))).toBe(false);
+  });
+
+  test("preserves a concurrent registry edit during QMD registration", async () => {
+    const config = await Bun.file(join(workspace, "engram.json")).json();
+    const update = join(workspace, "concurrent-edit.js");
+    const newer = readRegistry();
+    newer.domains.shared.qmdCollections.push("other");
+    await Bun.write(update, 'await Bun.write(process.env.REGISTRY, process.env.UPDATED);');
+    config.qmd.commandArgs = [update];
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify(config));
+    const result = runAddDomain(args, { ...qmd(), REGISTRY: registryPath(), UPDATED: JSON.stringify(newer) });
+    expect(result.exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(newer);
+    expect(existsSync(join(workspace, "memory/domains/alpha/README.md"))).toBe(false);
+  });
+
+  test("rejects incompatible options before provisioning", () => {
+    for (const extra of [["--type", "cron-task"], ["--session-key", "agent:team:thread:1"], ["--pending"]]) {
+      expect(runAddDomain(["--domain", "alpha", "--session-domain", ...extra], qmd()).exitCode).not.toBe(0);
+    }
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
+    expect(readRegistry().domains.alpha).toBeUndefined();
+  });
 });

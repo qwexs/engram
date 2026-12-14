@@ -19,6 +19,8 @@
 //   --force             Промоутить даже если pending: true не выставлен (идемпотентный режим)
 //   -h, --help          Показать справку
 
+import { withDailyNoteLock } from '../src/daily-note-lock.ts';
+import { writableRegistryPath, writeDomainRegistry } from '../src/domain-sessions.ts';
 import { parseArgs } from 'node:util';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
@@ -79,7 +81,6 @@ if (!/^[a-z][a-z0-9-]*$/.test(domain)) {
 
 const domainsDir = join(WORKSPACE, 'memory', 'domains');
 const domainDir = join(domainsDir, domain);
-const registryPath = join(domainsDir, 'registry.json');
 
 // Проверка: домен существует
 if (!existsSync(domainDir) || !existsSync(join(domainDir, 'README.md'))) {
@@ -87,39 +88,31 @@ if (!existsSync(domainDir) || !existsSync(join(domainDir, 'README.md'))) {
   process.exit(1);
 }
 
-// Читаем registry
-let registry;
+// Keep the lock only for the shared registry, never for templates or QMD.
+function promoteDomain(registryPath) {
+  const registry = JSON.parse(readFileSync(registryPath, 'utf-8'));
+  if (!registry.domains || typeof registry.domains !== 'object' || Array.isArray(registry.domains)) {
+    throw new Error('registry.json повреждён (domains должен быть объектом)');
+  }
+  const entry = registry.domains[domain];
+  if (!entry) throw new Error(`Домен "${domain}" не найден в registry.json`);
+  const wasPending = entry.pending === true;
+  if (!wasPending && !force) {
+    throw new Error(`Домен "${domain}" не в статусе pending (pending=${entry.pending || 'false'}). Используй --force для повторного промоута.`);
+  }
+  delete entry.pending;
+  entry.promotedAt = new Date().toISOString().split('T')[0];
+  writeDomainRegistry(registryPath, registry);
+  return { entry, wasPending };
+}
+let entry, wasPending;
 try {
-  registry = JSON.parse(readFileSync(registryPath, 'utf-8'));
-} catch (e) {
-  console.error(`❌ Не удалось прочитать registry.json: ${e.message}`);
+  const registryPath = writableRegistryPath(domainsDir);
+  ({ entry, wasPending } = withDailyNoteLock(registryPath, () => promoteDomain(registryPath)));
+} catch (error) {
+  console.error(`❌ ${error.message}`);
   process.exit(1);
 }
-
-if (!registry.domains || typeof registry.domains !== 'object' || Array.isArray(registry.domains)) {
-  console.error('❌ registry.json повреждён (domains должен быть объектом)');
-  process.exit(1);
-}
-
-const entry = registry.domains[domain];
-if (!entry) {
-  console.error(`❌ Домен "${domain}" не найден в registry.json`);
-  process.exit(1);
-}
-
-// Проверяем pending статус
-const wasPending = entry.pending === true;
-if (!wasPending && !force) {
-  console.error(`❌ Домен "${domain}" не в статусе pending (pending=${entry.pending || 'false'}).`);
-  console.error('   Используй --force для идемпотентного промоута.');
-  process.exit(1);
-}
-
-// Снимаем флаг
-delete entry.pending;
-entry.promotedAt = new Date().toISOString().split('T')[0];
-
-writeFileSync(registryPath, JSON.stringify(registry, null, 2) + '\n');
 console.log(`✅ registry.json: pending снят${wasPending ? '' : ' (force)'}, promotedAt = ${entry.promotedAt}`);
 
 // Опционально: перезаписать шаблоны

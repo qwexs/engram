@@ -3,9 +3,11 @@
 // Создать новый домен (субагент, cron-задача или Telegram-топик) с persistent memory
 // Usage: bun skills/engram/scripts/add-domain.js --domain <name> [options]
 
-import { projectSessionKeys } from "../src/domain-sessions.ts";
+import { withDailyNoteLock } from "../src/daily-note-lock.ts";
+import { projectSessionKeys, validGatewayProfile, writableRegistryPath, writeDomainRegistry } from "../src/domain-sessions.ts";
 import { parseArgs } from 'node:util';
-import { mkdirSync, readdirSync, realpathSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { findLatestDailyNoteWithContent, parseMarkdownSections, buildAutoDerivedStatus } from './_lib/auto-derive-status.js';
 import { join, resolve, dirname, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +18,7 @@ import { buildDomainPayload } from '../hooks/_lib/domain-inject.ts';
 const { values: args } = parseArgs({
   options: {
     'domain': { type: 'string' },
+    'gateway-profile': { type: 'string' },
     'session-domain': { type: 'boolean', default: false },
     'session-key': { type: 'string', multiple: true },
     'workspace': { type: 'string' },
@@ -52,6 +55,7 @@ Options:
   --domain <name>            Имя домена (латиница, дефисы)
   --workspace <absolute>     Целевой workspace; по умолчанию текущий каталог.
   --session-domain           Подготовить dev-project с одной коллекцией до первой сессии.
+  --gateway-profile <id>     Для --session-domain принимать новые сессии личного профиля OpenClaw.
   --session-key <key>        Полный ключ сессии dev-project. Можно повторять.
   --description <text>       Описание домена
   --type <type>              Тип домена:
@@ -144,8 +148,12 @@ const telegramChatIdArg = args['telegram-chat-id'];
 const telegramIconColor = args['telegram-icon-color'];
 const pending = args.pending;
 const sessionKeys = args['session-key'];
+const gatewayProfileId = args['gateway-profile'];
 const prepareSessionDomain = args['session-domain'];
 const sessionDomain = prepareSessionDomain || Boolean(sessionKeys);
+if (gatewayProfileId !== undefined && (!prepareSessionDomain || !validGatewayProfile(gatewayProfileId))) {
+  throw new Error("--gateway-profile requires a valid personal profile and --session-domain");
+}
 if (prepareSessionDomain && (domainType !== 'dev-project' || pending || topicArg || args.peer || args.group || sessionKeys)) {
   console.error('❌ --session-domain требует dev-project без привязок и без --pending.');
   process.exit(1);
@@ -315,7 +323,7 @@ if (domainType === 'group-direct') {
   console.warn(`⚠️  --group указан, но тип домена ${domainType} (не group-direct). Игнорирую.`);
 }
 
-const domainsDir = join(WORKSPACE, 'memory', 'domains');
+const domainsDir = join(sessionDomain ? realpathSync(WORKSPACE) : WORKSPACE, 'memory', 'domains');
 const domainDir = join(domainsDir, domain);
 
 async function ensureTopicRuntimeIfAvailable() {
@@ -387,15 +395,14 @@ if (await Bun.file(join(domainDir, 'README.md')).exists()) {
 }
 
 // Preflight registry and uniqueness before scaffold writes
-const registryPath = join(domainsDir, 'registry.json');
-async function readRegistryText() {
-  const registryFile = Bun.file(registryPath);
-  return await registryFile.exists() ? registryFile.text() : null;
+const registryPath = writableRegistryPath(domainsDir, sessionDomain);
+function readRegistryText() {
+  return existsSync(registryPath) ? readFileSync(registryPath, 'utf8') : null;
 }
 let registryText;
 let registry = { domains: {} };
 try {
-  registryText = await readRegistryText();
+  registryText = readRegistryText();
   if (registryText !== null) registry = JSON.parse(registryText);
 } catch (error) {
   console.error(`❌ Invalid domain registry: ${error.message}`);
@@ -486,6 +493,13 @@ const engramConfig = readEngramConfig();
 // "agent-" перед {{AGENT_ID}} только для собственного daily-note пути.
 const agentIdRaw = engramConfig.agent || engramConfig.agentId || process.env.ENGRAM_AGENT_ID || 'agent-main';
 const agentId = agentIdRaw.replace(/^agent-/, '');
+if (gatewayProfileId !== undefined) {
+  const id = engramConfig.workspace?.id;
+  if (!id || id === 'main'
+    || Object.values(registry.domains).some(entry => entry?.gatewayProfileId === gatewayProfileId)) {
+    throw new Error("--gateway-profile requires a unique personal profile and --session-domain outside main");
+  }
+}
 if (sessionKeys) {
   projectSessionKeys({ type: domainType, sessionKeys }, engramConfig.workspace?.id ?? agentId);
   if (Object.values(registry.domains).some(entry => sessionKeys.some(key => entry?.sessionKeys?.includes(key)))) {
@@ -532,6 +546,12 @@ if (domainType === 'topic-thread' || domainType === 'peer-direct' || domainType 
 // Chat rules must fit the actual delivery wrapper, not just a character count.
 const rendered = new Map();
 for (const tmpl of templates) {
+  // A legacy domain may already have hand-authored notes. Do not overwrite
+  // those on creation or take ownership of them during rollback.
+  const existing = join(domainDir, tmpl);
+  if (!prepareSessionDomain && tmpl !== 'README.md' && lstatSync(existing, { throwIfNoEntry: false })?.isFile()) {
+    continue;
+  }
   const src = join(chatFallback && tmpl === 'agents.md' ? TEMPLATES : baseDir, tmpl);
   const srcFile = Bun.file(src);
   if (!await srcFile.exists()) {
@@ -544,13 +564,13 @@ for (const tmpl of templates) {
   }
   rendered.set(tmpl, content);
 }
-if (rendered.has('agents.md')) {
+if (templates.includes('agents.md')) {
   const sessionKind = topicBinding ? 'topic-thread' : peerBinding ? 'peer-direct' : 'group-direct';
   try {
     buildDomainPayload({
       domainName: domain, domainEntry: { type: domainType, kgEntity }, sessionKind,
       sessionLocation: topicBinding ? `${topicBinding.chatId}:${topicBinding.topicId}` : peerBinding?.chatId || groupBinding?.chatId || 'unbound',
-      contentHash: '00000000', agents: { body: rendered.get('agents.md'), source: 'file' },
+      contentHash: '00000000', agents: { body: rendered.get('agents.md') ?? readFileSync(join(domainDir, 'agents.md'), 'utf8'), source: 'file' },
       files: Object.fromEntries(['agents', 'decisions', 'status', 'changelog'].map(name => [`${name}Path`, join(domainDir, `${name}.md`)])),
     });
   } catch (error) {
@@ -567,22 +587,10 @@ if (prepareSessionDomain) {
     process.exit(1);
   }
   await registerCollection(domainCollection);
-  if (await readRegistryText() !== registryText) {
-    console.error('❌ Реестр изменился во время регистрации QMD. Повторите команду.');
-    process.exit(1);
-  }
 }
-mkdirSync(join(domainDir, 'archives'), { recursive: true });
-console.log(`📁 Создан: memory/domains/${domain}/`);
-for (const [tmpl, content] of rendered) {
-  await Bun.write(join(domainDir, tmpl), content);
-  console.log(`  ✅ ${tmpl}`);
-}
-
 // Для topic-thread / peer-direct / group-direct / meta-domain дописываем секцию привязки в README
 if ((domainType === 'topic-thread' || domainType === 'peer-direct' || domainType === 'group-direct' || domainType === 'meta-domain') && (topicBinding || peerBinding || groupBinding)) {
-  const readmePath = join(domainDir, 'README.md');
-  let readme = await Bun.file(readmePath).text();
+  const readme = rendered.get('README.md');
   let bindingBlock = '';
   if (topicBinding) {
     const sessionChatId = topicBinding.chatId.startsWith('-') ? topicBinding.chatId.slice(1) : topicBinding.chatId;
@@ -595,7 +603,7 @@ if ((domainType === 'topic-thread' || domainType === 'peer-direct' || domainType
   }
   const sectionTitle = topicBinding ? '## Привязка к топику' : peerBinding ? '## Привязка к DM-чату' : '## Привязка к группе';
   if (bindingBlock && !readme.includes(sectionTitle)) {
-    await Bun.write(readmePath, readme.trimEnd() + bindingBlock);
+    rendered.set('README.md', readme.trimEnd() + bindingBlock);
   }
 
   // === Cold-start auto-derive для status.md ===
@@ -605,18 +613,17 @@ if ((domainType === 'topic-thread' || domainType === 'peer-direct' || domainType
   // heartbeat-runner'у (Layer 2, опционально) право перегенерить.
   const sessionDir = join(WORKSPACE, 'memory', `agent-${agentId}`, sessionKey);
   const latest = findLatestDailyNoteWithContent(sessionDir);
-  if (latest) {
+  if (latest && rendered.has('status.md')) {
     try {
       const content = readFileSync(latest.path, 'utf-8');
       const sections = parseMarkdownSections(content);
       const derived = buildAutoDerivedStatus(domain, latest.date, today, sections);
-      const statusPath = join(domainDir, 'status.md');
-      writeFileSync(statusPath, derived);
+      rendered.set('status.md', derived);
       console.log(`  🔄 status.md auto-derived from ${latest.date}.md (${latest.size} bytes)`);
     } catch (e) {
       console.warn(`  ⚠️  status.md auto-derive failed: ${e.message}`);
     }
-  } else {
+  } else if (rendered.has('status.md')) {
     console.log(`  ℹ️  status.md: empty template (нет prior daily notes в ${sessionDir})`);
   }
 }
@@ -652,6 +659,7 @@ const typeDefaults = DEFAULTS_BY_TYPE[domainType] ?? {
 registry.domains[domain] = {
   type: domainType,
   ...(sessionKeys ? { sessionKeys } : {}),
+  ...(gatewayProfileId ? { gatewayProfileId } : {}),
   cadenceDays: typeDefaults.cadenceDays,
   staleAfterDays: typeDefaults.staleAfterDays,
   ...(typeDefaults.cadenceAdaptive != null ? { cadenceAdaptive: typeDefaults.cadenceAdaptive, cadenceAdaptiveWindowDays: typeDefaults.cadenceAdaptiveWindowDays } : {}),
@@ -666,7 +674,54 @@ registry.domains[domain] = {
   created: today,
 };
 
-await Bun.write(registryPath, JSON.stringify(registry, null, 2) + '\n');
+// Commit the new domain and its existing meta-domain grants in one snapshot.
+const grants = [domainCollection.name];
+if (kgEntity) grants.push(`life-projects-${domain}`);
+let propagated = 0;
+if (!sessionDomain && domainType !== 'meta-domain') {
+  for (const entry of Object.values(registry.domains)) {
+    if (entry?.metaDomain !== true || !Array.isArray(entry.qmdCollections)) continue;
+    const added = grants.filter(name => !entry.qmdCollections.includes(name));
+    if (added.length) {
+      entry.qmdCollections.push(...added);
+      propagated++;
+    }
+  }
+}
+
+try {
+  withDailyNoteLock(registryPath, () => {
+    if (writableRegistryPath(domainsDir, sessionDomain) !== registryPath || readRegistryText() !== registryText) {
+      throw new Error('Реестр изменился. Повторите команду.');
+    }
+    const created = [];
+    const archives = join(domainDir, 'archives');
+    try {
+      writeDomainRegistry(registryPath, registry, () => {
+        if (mkdirSync(archives, { recursive: true })) created.push(archives);
+        for (const [tmpl, content] of rendered) {
+          const path = join(domainDir, tmpl);
+          const fd = openSync(path, 'wx');
+          created.push(path);
+          try { writeFileSync(fd, content); } finally { closeSync(fd); }
+        }
+      });
+    } catch (error) {
+      // Only remove files created by this invocation, never an existing tree.
+      for (const path of created.reverse()) {
+        if (path === archives) rmdirSync(path);
+        else rmSync(path, { force: true });
+      }
+      throw error;
+    }
+  });
+} catch (error) {
+  console.error(`❌ ${error.message}`);
+  if (createTelegramTopic) console.error(`Топик уже создан. При повторе укажите --topic ${topicBinding.chatId}:${topicBinding.topicId} вместо --create-telegram-topic.`);
+  process.exit(1);
+}
+console.log(`📁 Создан: memory/domains/${domain}/`);
+if (propagated) console.log(`  ✅ qmdCollections propagated to ${propagated} meta-domain(s)`);
 
 const registryBits = [`тип: ${domainType}`];
 if (kgEntity) registryBits.push(`KG: ${kgEntity}`);
@@ -714,33 +769,6 @@ async function registerCollection(entry) {
 
 for (const entry of collectionsToRegister) await registerCollection(entry);
 
-// === Auto-propagate QMD collections to meta-domains ===
-// When a new domain is created, its QMD collection names should be added
-// to any meta-domain in this registry so they get automatic vertical access.
-// Meta-domains do NOT propagate to other meta-domains (they manage their own qmdCollections).
-const newCollections = [`domain-${domain}`];
-if (kgEntity) newCollections.push(`life-projects-${domain}`);
-let propagated = 0;
-for (const [name, entry] of Object.entries(registry.domains || {})) {
-  if (!sessionDomain && entry.metaDomain === true && name !== domain && domainType !== 'meta-domain' && Array.isArray(entry.qmdCollections)) {
-    const added = [];
-    for (const col of newCollections) {
-      if (!entry.qmdCollections.includes(col)) {
-        entry.qmdCollections.push(col);
-        added.push(col);
-      }
-    }
-    if (added.length > 0) {
-      console.log(`  📡 Propagated collections to meta-domain "${name}": ${added.join(', ')}`);
-      propagated++;
-    }
-  }
-}
-if (propagated > 0) {
-  await Bun.write(registryPath, JSON.stringify(registry, null, 2) + '\n');
-  console.log(`  ✅ qmdCollections propagated to ${propagated} meta-domain(s)`);
-}
-
 let topicRuntime = null;
 try {
   topicRuntime = await ensureTopicRuntimeIfAvailable();
@@ -763,7 +791,8 @@ console.log(`
    QMD:          ${prepareSessionDomain ? domainCollection.name : topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
 
 Использование:
-${prepareSessionDomain ? `  Сессий пока нет. Проверь права поиска в коллекции.
+${gatewayProfileId ? `  После первого сообщения проверь sessionKeys и Worker по references/domain-sessions.md.`
+  : prepareSessionDomain ? `  Сессий пока нет. Проверь права поиска в коллекции.
   После первого чата добавь полный ключ в sessionKeys и проверь Worker по references/domain-sessions.md.`
   : sessionKeys ? `  Сессий: ${sessionKeys.length}. Общая коллекция: domain-${domain}.
   Передавай полный ключ в daily-note-append --session.

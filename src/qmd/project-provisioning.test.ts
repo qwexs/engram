@@ -1,8 +1,9 @@
-import { test, expect, afterEach } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { test, expect, afterEach, spyOn } from 'bun:test';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planProjectProvisioning, applyProjectPlan, planProjectFleetEnrollment, type ProjectRequest } from './project-provisioning.ts';
+import { enrollSession } from '../memory-observation/enroll-session.ts';
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(p => rmSync(p, { recursive: true, force: true })));
 function fixture(group = false) {
@@ -60,4 +61,37 @@ test('fleet enrollment refuses incomplete visibility, disabled jobs and inadequa
 test('fleet enrollment requires active plugin identity and official exact rollout',()=>{
  const f=enrollmentFixture();f.runtime.plugin.installedDigest='wrong';expect(()=>planProjectFleetEnrollment(f.request,f.projection,f.runtime)).toThrow('plugin');
  f.runtime.plugin.installedDigest=f.projection.pluginDigest;f.projection.bindings=[];expect(()=>planProjectFleetEnrollment(f.request,f.projection,f.runtime)).toThrow('rollout');
+});
+
+test('enrollment during planning invalidates the plan before any project file changes', () => {
+  const f = fixture();
+  const workspace = join(f.root, 'company');
+  const path = join(workspace, 'memory/domains/registry.json');
+  const key = 'agent:company:dashboard:11111111-2222-3333-4444-555555555555';
+  const registry = JSON.parse(readFileSync(path, 'utf8'));
+  registry.domains.employee = { type: 'dev-project', gatewayProfileId: 'alice' };
+  mkdirSync(join(workspace, 'memory/domains/employee'));
+  f.put(path, registry);
+  const parse = JSON.parse;
+  // Enroll just after the parent registry has been read, before the plan is built.
+  const hook = spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+    const value = parse(text, reviver);
+    if (value?.domains?.employee?.gatewayProfileId === 'alice') {
+      hook.mockRestore();
+      enrollSession({ workspace, agentId: 'company', domainName: 'employee', profileId: 'alice', sessionKey: key }, () => {});
+    }
+    return value;
+  });
+  const journal = join(f.root, 'journal.json');
+  const original = readFileSync(join(f.w, 'engram.json'), 'utf8');
+  try {
+    const plan = planProjectProvisioning(f.request, f.host);
+    expect(() => applyProjectPlan(plan, journal)).toThrow('concurrent drift');
+  } finally { hook.mockRestore(); }
+  expect(existsSync(journal)).toBe(false);
+  expect(readFileSync(join(f.w, 'engram.json'), 'utf8')).toBe(original);
+  applyProjectPlan(planProjectProvisioning(f.request, f.host), journal);
+  const updated = parse(readFileSync(path, 'utf8')).domains;
+  expect(updated.employee.sessionKeys).toEqual([key]);
+  expect(updated['company-general'].qmdCollections).toContain('alpha-memory');
 });

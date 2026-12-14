@@ -26,7 +26,7 @@ import {
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5,
-  assertProjectWorkspace, supportsExactBindingSet, configuredProjectSessions, PROJECT_SESSIONS_SCHEMA,
+  assertProjectWorkspace, supportsExactBindingSet, projectSessionIndex, profileBindingCounts, PROJECT_SESSIONS_SCHEMA,
   resolveMemoryObservationProjection, memoryObservationProjectionPath,
   type MemoryObservationProjectionV1,
 } from "../src/memory-observation/projection.ts";
@@ -34,7 +34,7 @@ import { hasExactInferenceModelAuthorization } from "../src/memory-observation/i
 import { deriveBatchEvaluationPolicyDigest } from "../src/memory-observation/batch-evaluation-policy.ts";
 import {
   defineCanaryQmdRuntimeResolver,
-  preflightCanaryQmdBinding,
+  preflightCanaryQmdBinding, preflightProfileCollection,
   resolveCanaryQmdRuntimeBinding,
 } from "../src/memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../src/qmd/context.ts";
@@ -280,12 +280,13 @@ function latestSourcePolicyDigest(workspace: string, keys: string[]): `sha256:${
   if (!existsSync(directory)) return sourceDigest;
   // Read each envelope once, even when a domain contains many sessions.
   const family = keys.length === 1 && keys[0]!.endsWith(":*") ? keys[0]!.slice(0, -1) : null;
+  const selected = new Set(keys);
   const latest = new Map<string, { sourceCompletedAt: string; policyDigest: string }>();
   for (const name of readdirSync(directory)) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const value = json(join(directory, name));
     const key = value?.scope?.runtimeSessionKey;
-    if (typeof key !== "string" || !(family ? key.startsWith(family) : keys.includes(key))
+    if (typeof key !== "string" || !(family ? key.startsWith(family) : selected.has(key))
       || typeof value.sourceCompletedAt !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.policyDigest)) continue;
     const selector = family ?? key;
     const previous = latest.get(selector);
@@ -398,8 +399,14 @@ if (command === "status") {
   const plugin = inspectPlugin();
   const hostBoundary = hostInferenceBoundary(marker);
   let exactBindingCount = Array.isArray(marker?.bindings) ? marker.bindings.length : 0;
+  let activeProfiles = 0;
   if (marker?.schema === PROJECT_SESSIONS_SCHEMA) {
-    try { exactBindingCount = resolveMemoryObservationProjection({ workspace, workspaceId }).bindings.length; }
+    try {
+      const current = resolveMemoryObservationProjection({ workspace, workspaceId });
+      const counts = profileBindingCounts(current);
+      activeProfiles = counts.domains;
+      exactBindingCount = current.bindings.length + counts.sessions;
+    }
     catch { exactBindingCount = 0; }
   }
   console.log(JSON.stringify({
@@ -416,7 +423,7 @@ if (command === "status") {
     } : null,
     activeReadBack: Boolean(plugin.installed && plugin.enabled && plugin.status === "loaded"
       && plugin.digest === bundle.digest && marker?.enabled === true && marker?.pluginDigest === bundle.digest
-      && (marker?.schema !== PROJECT_SESSIONS_SCHEMA || exactBindingCount > 0)
+      && (marker?.schema !== PROJECT_SESSIONS_SCHEMA || exactBindingCount > 0 || activeProfiles > 0)
       && (marker?.limits?.maxInferenceCalls !== 1
         || hostBoundary.active)
       && (marker?.mode !== "canary" || ((marker?.bindings?.length === 1 || supportsExactBindingSet(marker?.schema))
@@ -471,17 +478,19 @@ if (sessionDomains !== undefined && (typeof sessionDomains !== "string" || !batc
   throw new Error("--session-domains requires batch mode without other scope options");
 }
 const projectDomains = typeof sessionDomains === "string" ? sessionDomains.split(",").map(name => name.trim()).sort() : null;
-const projectBindings = projectDomains ? configuredProjectSessions(workspace, workspaceId, projectDomains) : null;
+const project = projectDomains ? projectSessionIndex(workspace, workspaceId, projectDomains) : null;
+const projectBindings = project?.bindings ?? null;
+const profileKeys = project ? [...project.profiles.values()].flatMap(profile => profile.keys) : [];
 const projectCollections = projectBindings && new Map(projectBindings.map(b => [b.scopeId, b]));
-if (projectDomains && projectCollections?.size !== projectDomains.length) {
-  throw new Error("each selected domain needs a session for initial QMD preflight");
+if (projectDomains && project && projectCollections && projectCollections.size + project.profiles.size !== projectDomains.length) {
+  throw new Error("each selected domain needs a session or an active personal profile for QMD preflight");
 }
 if (projectDomains && ["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file)))) {
   throw new Error("project domains require a dedicated Worker without static execution profiles or model transitions");
 }
 const exactBindings = projectBindings ?? peerBindings ?? topicBindings;
 const sessionKey = exactBindings ? exactBindings.map(b => b.runtimeSessionKey).join(",") : required(options, "session-key");
-if (!sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
+if (!project && !sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
 const personalBinding = !exactBindings && !sessionKey.startsWith("agent:main:")
   ? personalBatchBinding(configuredPersonalRoutes(), workspace, workspaceId, sessionKey) : null;
 if (personalBinding && !batchCommand) throw new Error("non-main personal activation requires the batch evaluator");
@@ -533,7 +542,7 @@ const projection: MemoryObservationProjectionV1 = {
 
 if (batchCommand) {
   const schedulerId = required(options, "scheduler-id");
-  const sourceKeys = projectBindings?.map(binding => binding.runtimeSessionKey) ?? peerKeys ?? [sessionKey];
+  const sourceKeys = projectBindings ? [...projectBindings.map(binding => binding.runtimeSessionKey), ...profileKeys] : peerKeys ?? [sessionKey];
   const sourcePolicyDigest = latestSourcePolicyDigest(workspace, sourceKeys);
   if (existsSync(projectionPath)) {
     const current = json(projectionPath);
@@ -616,6 +625,10 @@ if (canaryCommand && (qmdCollection || qmdManifestPath)) {
       manifestPath: qmdManifestPath,
       context,
     });
+    if (project) for (const domainName of project.profiles.keys()) {
+      preflightProfileCollection({ workspace, workspaceId, domainName,
+        resolver: projection.consumers!.dailyNote.qmdBinding, context });
+    }
     const qmdBindings = projectCollections?.values() ?? exactBindings;
     if (qmdBindings) for (const binding of qmdBindings) {
       resolveCanaryQmdRuntimeBinding({ workspace, runtimeSessionKey: binding.runtimeSessionKey,
@@ -646,7 +659,7 @@ if (command === "plan" || command === "plan-canary" || command === "plan-ownersh
     projectionPath,
     pluginDigest: bundle.digest,
     projection,
-    ...(projectBindings && { exactBindingCount: projectBindings.length }),
+    ...(projectBindings && { exactBindingCount: projectBindings.length + profileKeys.length }),
     hostBoundary: hostInferenceBoundary(projection),
   }, null, 2));
   process.exit(0);

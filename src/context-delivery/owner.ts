@@ -79,7 +79,7 @@ export class ContextDeliveryOwner {
     if (!isAbsolute(dependencies.stateRoot)) throw new Error("Engram state root must be absolute");
   }
 
-  prepare(_event: HookEvent, ctx: HookContext): ContextDeliveryOwnerResult {
+  prepare(_event: HookEvent, ctx: HookContext, verifiedProfileId?: string): ContextDeliveryOwnerResult {
     if (ctx.trigger !== undefined && ctx.trigger !== "user") return { context: null, receipt: null };
     const runId = stringField(ctx.runId);
     const agentId = stringField(ctx.agentId);
@@ -101,7 +101,7 @@ export class ContextDeliveryOwner {
       senderId: stringField(ctx.senderId) ?? undefined,
     };
     const scope = resolveDeliveryScope(identity);
-    if (!scope) return { context: null, receipt: null };
+    if (!scope || scope.projectDomain?.gatewayProfileId !== verifiedProfileId) return { context: null, receipt: null };
     const policy = readDeliveryOwnerPolicy(workspace);
     const ownership = deliveryOwnershipDecision(policy, sessionKey);
     if (!ownership.pluginObserves) return { context: null, receipt: null };
@@ -160,8 +160,10 @@ export class ContextDeliveryOwner {
         now: this.dependencies.now?.(),
       }), "SOURCE_INVALID"),
     ];
-    if (scope.kind === "domain-session" && resolveDeliveryScope(identity)?.projectDomain?.domainName !== domainName) {
-      return { context: null, receipt: null };
+    if (scope.kind === "domain-session") {
+      const current = resolveDeliveryScope(identity)?.projectDomain;
+      if (!current || current.domainName !== domainName || current.gatewayProfileId !== verifiedProfileId)
+        return { context: null, receipt: null };
     }
     const sourceSet = splitSourceOutcomes(outcomes);
     const plan = planDelivery({

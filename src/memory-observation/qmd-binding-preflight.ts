@@ -1,4 +1,4 @@
-import { resolveSessionDomain } from "../domain-sessions.ts";
+import { readSessionDomains, resolveSessionDomain } from "../domain-sessions.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -93,7 +93,7 @@ export function preflightForegroundMainRecovery(
   return preflightBinding(input, "**/*.md");
 }
 
-function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.md"): QmdBindingPreflightResult {
+function checkCollection(input: Pick<QmdBindingPreflightInput, "workspace" | "manifest" | "context" | "qmdCollection">) {
   const workspace = resolve(input.workspace);
   if (resolve(input.context.workspace) !== workspace) fail("workspace mismatch");
   const registry = normalizeManifest(input.manifest);
@@ -112,6 +112,25 @@ function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.
   if (realpathSync(matchingWorkspace.path) !== realpathSync(workspace)) fail("wrong owner/workspace");
   if (!input.context.policy.ownedCollections.includes(collection) || !matchingWorkspace.readableCollections.includes(collection)) fail("collection not readable/owned");
   if (!existsSync(entry.path) || isSymlink(entry.path)) fail("symlink root escape");
+  return { workspace, entry, matchingWorkspace, collection };
+}
+
+// A verified profile can be provisioned before its first personal session.
+export function preflightProfileCollection(input: {
+  workspace: string; workspaceId: string; domainName: string; resolver: MemoryObservationQmdResolverV1;
+  context: QmdContextLike;
+}) {
+  const { workspaceId, domainName } = input;
+  const domain = readSessionDomains(input.workspace, workspaceId).domain(domainName);
+  if (!domain?.gatewayProfileId) fail("expected active profile domain");
+  const { manifest } = readPinnedManifest(input.workspace, workspaceId, input.resolver);
+  const { entry } = checkCollection({ ...input, manifest, qmdCollection: `domain-${domainName}` });
+  if (entry.owner !== workspaceId || entry.mask !== "**/*.md" || realpathSync(entry.path) !== domain.domainDir)
+    fail("wrong personal domain collection");
+}
+
+function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.md"): QmdBindingPreflightResult {
+  const { workspace, entry, matchingWorkspace, collection } = checkCollection(input);
   const split = splitCanonicalSessionKey(nonEmpty(input.runtimeSessionKey, "runtimeSessionKey"));
   if (!split) fail("invalid runtimeSessionKey");
   if (split.agentId !== matchingWorkspace.id) fail("wrong owner/workspace");

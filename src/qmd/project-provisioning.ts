@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { withDailyNoteLock } from '../daily-note-lock.ts';
 import { auditQmdGlobalRegistry } from './global-registry.ts';
 import { configuredTopicBindings } from '../memory-observation/topic-bindings.ts';
 import { configuredGroupDirectBindings } from '../memory-observation/group-bindings.ts';
@@ -29,12 +30,20 @@ export function planProjectProvisioning(request: ProjectRequest, hostConfig: unk
   for (const p of [r.globalManifest, r.workerManifest, r.fleetManifest]) canonical(p);
   if (!r.workerManifest.startsWith(w + '/ops/')) throw new Error('worker manifest must be project-local ops');
   if (!r.domains.length || new Set(r.domains).size !== r.domains.length) throw new Error('unique explicit domains required');
-  const config = read(join(w, 'engram.json')), domains = read(join(w, 'memory/domains/registry.json'));
+  // Use the bytes we actually parsed for the later compare-and-swap. Reading
+  // them again at the end could bless a concurrent enrollment as our baseline.
+  const originals = new Map<string, string>();
+  function snapshot(path: string) {
+    const text = readFileSync(canonical(path), 'utf8');
+    originals.set(path, text);
+    return JSON.parse(text);
+  }
+  const config = snapshot(join(w, 'engram.json')), domains = read(join(w, 'memory/domains/registry.json'));
   if (config.workspace?.id !== r.id || config.agent !== 'agent-' + r.id) throw new Error('workspace identity mismatch');
   const groups = r.domains.every(d => domains.domains?.[d]?.type === 'group-direct');
   if (!groups && r.domains.some(d => domains.domains?.[d]?.type === 'group-direct')) throw new Error('mixed group/topic rollout unsupported');
   const bindings = groups ? configuredGroupDirectBindings(hostConfig, w, r.id, r.domains) : configuredTopicBindings(hostConfig, w, r.id, r.domains);
-  const manifest = read(r.globalManifest), registry = manifest.registry;
+  const manifest = snapshot(r.globalManifest), registry = manifest.registry;
   if (registry?.schema !== 'engram.qmd.global-registry.v1') throw new Error('invalid global registry');
   if (config.qmd?.index !== registry.index.name || config.qmd?.localIndex !== false || config.qmd?.maintenance?.mode !== 'coordinated') throw new Error('shared coordinated QMD foundation required before provisioning');
   const parent = registry.workspaces.find((v: any) => v.id === r.parentId);
@@ -71,7 +80,7 @@ export function planProjectProvisioning(request: ProjectRequest, hostConfig: unk
   if (!audit.ok) throw new Error('global registry validation failed: ' + JSON.stringify(audit.findings.filter((v: any) => v.severity === 'error')));
   const pendingChanges = new Map<string, unknown>();
   const stage = (p: string, v: unknown) => { canonical(p); pendingChanges.set(p, v); };
-  const get = (p: string): any => pendingChanges.get(p) ?? read(p);
+  const get = (p: string): any => pendingChanges.get(p) ?? snapshot(p);
   config.qmd.collections = union(config.qmd.collections ?? [], owned);
   if (config.qmd.collections.some((name: string) => !owned.includes(name))) throw new Error('project owns unregistered or foreign collections');
   config.qmd.collection = r.id + '-memory'; config.qmd.workspaceKgCollection = r.id + '-life'; config.qmd.opsCollection = r.id + '-ops';
@@ -100,7 +109,11 @@ export function planProjectProvisioning(request: ProjectRequest, hostConfig: unk
   if (fleet.schema !== 'engram.memory-topic-fleet.v1' || !fleet.schedulerId || !Array.isArray(fleet.workspaces)) throw new Error('invalid fleet');
   if (fleet.workspaces.some((v: any) => (v.id === r.id || v.path === w) && (v.id !== r.id || v.path !== w))) throw new Error('fleet identity conflict');
   return { schema: 'engram.project-provision-plan.v1', request: r, bindings, collections: owned,
-    changes: [...pendingChanges].flatMap(([path, value]) => { const before = existsSync(path) ? readFileSync(path, 'utf8') : null; const after = body(value); return before === after ? [] : [{ path, before, after }]; }),
+    changes: [...pendingChanges].flatMap(([path, value]) => {
+      const before = originals.get(path) ?? (existsSync(path) ? readFileSync(path, 'utf8') : null);
+      const after = body(value);
+      return before === after ? [] : [{ path, before, after }];
+    }),
     pending: ['QMD registration and initial sync through the existing physical-index coordinator', 'Host/plugin/runtime and exact QMD preflight before official batch rollout', 'Fleet enrollment after active projection read-back; no ownership mutation by this adapter', 'Heartbeat and nightly registry/scheduler enrollment through authorized host operations', 'Natural source → daily → domain → index → positive search plus negative ACL acceptance'] };
 }
 export function applyProjectPlan(plan: ProjectPlan, journalPath: string) {
@@ -109,31 +122,40 @@ export function applyProjectPlan(plan: ProjectPlan, journalPath: string) {
   const lock = plan.request.globalManifest + '.project-provision.lock';
   const fd = openSync(lock, 'wx', 0o600);
   try {
-    // CAS all inputs before any write; a rerun accepts already-applied bytes.
-    for (const c of plan.changes) {
-      canonical(c.path); const current = existsSync(c.path) ? readFileSync(c.path, 'utf8') : null;
-      if (current !== c.before && current !== c.after) throw new Error('concurrent drift: ' + c.path);
-    }
-    if (existsSync(journalPath)) throw new Error('use a new journal path');
-    mkdirSync(dirname(journalPath), { recursive: true });
-    writeFileSync(journalPath, body({ status: 'prepared', plan }), { flag: 'wx', mode: 0o600 });
-    // Materialize only this project's declared collection roots, before QMD registration.
-    const nextManifest = plan.changes.find(c => c.path === plan.request.globalManifest);
-    const registry = (nextManifest ? JSON.parse(nextManifest.after) : read(plan.request.globalManifest)).registry;
-    for (const collection of registry.collections.filter((c: any) => c.owner === plan.request.id)) {
-      canonical(collection.path);
-      if (!collection.path.startsWith(plan.request.workspace + '/')) throw new Error('collection root escape');
-      mkdirSync(collection.path, { recursive: true });
-    }
-    for (const c of plan.changes) {
-      if (existsSync(c.path) && readFileSync(c.path, 'utf8') === c.after) continue;
-      mkdirSync(dirname(c.path), { recursive: true });
-      const temp = c.path + '.' + randomUUID() + '.tmp'; writeFileSync(temp, c.after, { mode: 0o600 }); renameSync(temp, c.path);
-      if (readFileSync(c.path, 'utf8') !== c.after) throw new Error('read-back failed');
-    }
-    writeFileSync(journalPath, body({ status: 'applied', plan }));
-    return { status: 'applied', changedFiles: plan.changes.length, ownershipChanged: false };
+    // Enrollment takes the same locks. Hold them from validation through rename.
+    const registries = new Set(plan.changes.map(c => canonical(c.path))
+      .filter(path => path.endsWith('/memory/domains/registry.json')));
+    const apply = [...registries].sort().reduceRight<() => ReturnType<typeof applyLocked>>(
+      (next, path) => () => withDailyNoteLock(path, next), () => applyLocked(plan, journalPath));
+    return apply();
   } finally { closeSync(fd); unlinkSync(lock); }
+}
+
+function applyLocked(plan: ProjectPlan, journalPath: string) {
+  // CAS all inputs before any write; a rerun accepts already-applied bytes.
+  for (const c of plan.changes) {
+    canonical(c.path); const current = existsSync(c.path) ? readFileSync(c.path, 'utf8') : null;
+    if (current !== c.before && current !== c.after) throw new Error('concurrent drift: ' + c.path);
+  }
+  if (existsSync(journalPath)) throw new Error('use a new journal path');
+  mkdirSync(dirname(journalPath), { recursive: true });
+  writeFileSync(journalPath, body({ status: 'prepared', plan }), { flag: 'wx', mode: 0o600 });
+  // Materialize only this project's declared collection roots, before QMD registration.
+  const nextManifest = plan.changes.find(c => c.path === plan.request.globalManifest);
+  const registry = (nextManifest ? JSON.parse(nextManifest.after) : read(plan.request.globalManifest)).registry;
+  for (const collection of registry.collections.filter((c: any) => c.owner === plan.request.id)) {
+    canonical(collection.path);
+    if (!collection.path.startsWith(plan.request.workspace + '/')) throw new Error('collection root escape');
+    mkdirSync(collection.path, { recursive: true });
+  }
+  for (const c of plan.changes) {
+    if (existsSync(c.path) && readFileSync(c.path, 'utf8') === c.after) continue;
+    mkdirSync(dirname(c.path), { recursive: true });
+    const temp = c.path + '.' + randomUUID() + '.tmp'; writeFileSync(temp, c.after, { mode: 0o600 }); renameSync(temp, c.path);
+    if (readFileSync(c.path, 'utf8') !== c.after) throw new Error('read-back failed');
+  }
+  writeFileSync(journalPath, body({ status: 'applied', plan }));
+  return { status: 'applied', changedFiles: plan.changes.length, ownershipChanged: false };
 }
 
 export function planProjectFleetEnrollment(request: ProjectRequest, projection: any, runtime: any): ProjectPlan {

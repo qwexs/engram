@@ -164,8 +164,8 @@ test("project sessions share domain memory, keep exact receipt identities and ne
   save(a, "violet-marker");
   save(c, "other-marker");
   const owner = new ContextDeliveryOwner({ stateRoot, resolveAgentWorkspaceDir: () => workspace });
-  const read = (key: string) => owner.prepare({}, { agentId, sessionKey: key, workspaceDir: workspace,
-    trigger: "user", channel: "openclaw", runId: "probe", contextTokenBudget: 32000 });
+  const read = (key: string, profile?: string) => owner.prepare({}, { agentId, sessionKey: key, workspaceDir: workspace,
+    trigger: "user", channel: "openclaw", runId: "probe", contextTokenBudget: 32000 }, profile);
   expect(read(a).context).toBeNull();
   const { policyDigest, ...base } = policy("shadow");
   write(join(workspace, DELIVERY_OWNER_POLICY_RELATIVE_PATH), sealDeliveryOwnerPolicy({ ...base, mode: "canary", canarySessionKeys: [a, b] }));
@@ -185,6 +185,12 @@ test("project sessions share domain memory, keep exact receipt identities and ne
   expect(read(b).context).not.toContain("private-workflow");
   expect(read("agent:team:thread:missing").context).toBeNull();
   expect(read("agent:else:thread:one").context).toBeNull();
+  write(join(workspace, "memory/domains/registry.json"), {
+    domains: { alpha: { type: "dev-project", gatewayProfileId: "alice", sessionKeys: [a] } },
+  });
+  expect(read(a).context).toBeNull();
+  expect(read(a, "bob").context).toBeNull();
+  expect(read(a, "alice").context).toContain("violet-marker");
   for (const invalid of [{ archived: true }, { enabled: false }, { pending: true }, { sessionKeys: [a, a] }]) {
     write(join(workspace, "memory/domains/registry.json"), { domains: { alpha: { type: "dev-project", sessionKeys: [a], ...invalid } } });
     expect(read(a).context).toBeNull();

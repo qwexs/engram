@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitCanonicalSessionKey } from "./session-key.ts";
 
@@ -14,8 +15,17 @@ export function isProjectSession(key: string, agentId: string): boolean {
 
 type DomainEntry = {
   type?: unknown; topic?: unknown; group?: unknown; peer?: unknown;
-  archived?: unknown; pending?: unknown; enabled?: unknown; sessionKeys?: unknown;
+  archived?: unknown; pending?: unknown; enabled?: unknown; sessionKeys?: unknown; gatewayProfileId?: unknown;
 };
+
+export function isProfileSession(key: unknown, agentId: string): key is string {
+  return typeof key === "string" && agentId !== "main" && isProjectSession(key, agentId)
+    && /^dashboard:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(key.slice(`agent:${agentId}:`.length));
+}
+
+export function validGatewayProfile(id: unknown): id is string {
+  return typeof id === "string" && id !== "gateway-owner" && /^[^\s\p{Cc}]{1,128}$/u.test(id);
+}
 
 export function projectSessionKeys(entry: DomainEntry | undefined, agentId: string): string[] {
   const keys = entry?.sessionKeys === undefined ? [] : entry.sessionKeys;
@@ -32,14 +42,19 @@ export function projectSessionKeys(entry: DomainEntry | undefined, agentId: stri
 export function readSessionDomains(workspace: string, agentId: string) {
   const root = join(realpathSync(workspace), "memory", "domains");
   const path = join(root, "registry.json");
-  let domains: Record<string, DomainEntry> = {};
+  let registry: { domains: Record<string, DomainEntry> } = { domains: {} };
   if (existsSync(path)) {
     if (realpathSync(path) !== path) throw new Error("non-canonical domain registry");
-    domains = JSON.parse(readFileSync(path, "utf8")).domains;
+    registry = JSON.parse(readFileSync(path, "utf8"));
+    const { domains } = registry;
     if (!domains || typeof domains !== "object" || Array.isArray(domains)) throw new Error("invalid domain registry");
   }
+  const { domains } = registry;
+  const profiles = new Map<string, string | null>();
   const owners = new Map<string, string | null>();
   for (const [name, entry] of Object.entries(domains)) {
+    const id = entry?.gatewayProfileId;
+    if (validGatewayProfile(id)) profiles.set(id, profiles.has(id) ? null : name);
     if (!Array.isArray(entry?.sessionKeys)) continue;
     for (const key of entry.sessionKeys) owners.set(key, owners.has(key) ? null : name);
   }
@@ -51,9 +66,13 @@ export function readSessionDomains(workspace: string, agentId: string) {
     if (keys.some(key => owners.get(key) !== domainName)) throw new Error("ambiguous project session binding");
     const domainDir = join(root, domainName);
     if (realpathSync(domainDir) !== domainDir) throw new Error("non-canonical project domain");
-    return { keys, domainDir };
+    const id = entry.gatewayProfileId;
+    if (id === undefined) return { keys, domainDir };
+    if (!validGatewayProfile(id) || profiles.get(id) !== domainName || agentId === "main")
+      throw new Error("invalid or ambiguous project profile binding");
+    return { keys, domainDir, gatewayProfileId: id };
   }
-  return { owners, domain };
+  return { owners, domain, profiles, registry };
 }
 
 export function resolveSessionDomain(workspace: string, agentId: string, key: string) {
@@ -64,7 +83,9 @@ export function resolveSessionDomain(workspace: string, agentId: string, key: st
   if (!domainName) throw new Error("ambiguous project session binding");
   const domain = registry.domain(domainName);
   if (!domain) throw new Error("inactive project session binding");
-  return { domainName, domainDir: domain.domainDir, domainType: "dev-project" as const, kgEntity: null };
+  return { domainName, domainDir: domain.domainDir,
+    ...(domain.gatewayProfileId ? { gatewayProfileId: domain.gatewayProfileId } : {}),
+    domainType: "dev-project" as const, kgEntity: null };
 }
 
 /** Only the daily destination is shared. Scope and receipt keep the original key. */
@@ -78,4 +99,28 @@ export function dailyNoteDirectory(workspace: string, key: string, scopeId?: str
     throw new Error("project session binding changed");
   }
   return domain?.domainDir ?? join(workspace, "memory", "agent-" + split.agentId, split.sessionKey);
+}
+
+// Legacy installations can share a linked registry. Lock and replace its
+// target. A dangling link must fail resolution, never become a local file.
+export function writableRegistryPath(domainsDir: string, sessionDomain = false): string {
+  const path = join(domainsDir, "registry.json");
+  const target = lstatSync(path, { throwIfNoEntry: false }) ? realpathSync(path) : path;
+  if (sessionDomain && (target !== path || (existsSync(domainsDir) && realpathSync(domainsDir) !== domainsDir))) {
+    throw new Error("non-canonical domain registry");
+  }
+  return target;
+}
+
+// Writers hold the registry lock. Readers see either complete snapshot.
+export function writeDomainRegistry(path: string, registry: unknown, beforeCommit?: () => void) {
+  const tmp = path + "." + randomUUID();
+  const text = JSON.stringify(registry, null, 2) + "\n";
+  try {
+    writeFileSync(tmp, text, { flag: "wx", mode: statSync(path, { throwIfNoEntry: false })?.mode ?? 0o600 });
+    beforeCommit?.();
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }

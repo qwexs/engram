@@ -1,3 +1,6 @@
+import { isProfileSession } from "../../src/domain-sessions.ts";
+import { confirmedProfile } from "../profile-session.ts";
+import { enrollSession } from "../../src/memory-observation/enroll-session.ts";
 import { parseAccountDirectKey } from "../../src/session-key.ts";
 import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../../src/memory-observation/peer-bindings.ts";
 import {readQualityRollout,qualityScopeEnabled} from "../../src/memory-observation/quality-rollout.ts";
@@ -41,7 +44,7 @@ import {
   memoryObservationDailyNoteCanary,
   memoryObservationEvaluationMode,
   resolveMemoryObservationProjection,
-  type MemoryObservationProjectionV1,
+  type MemoryObservationBindingV1, type MemoryObservationProjectionV1,
 } from "../../src/memory-observation/projection.ts";
 
 const ENTRY_PATH = fileURLToPath(import.meta.url);
@@ -328,6 +331,7 @@ function bindingFor(api: any, active: ActiveWorkspace, runtimeSessionKey: string
     scopeClass: binding.scopeClass,
     scopeId: binding.scopeId,
     requireOwner: binding.requireOwner,
+    ...(binding.gatewayProfileId ? { expectedActorId: binding.gatewayProfileId } : {}),
     ...(projection.schema === PEER_PROJECTION_SCHEMA ? { expectedActorId: parseAccountDirectKey(runtimeSessionKey)!.chatId } : {}),
     ...(binding.topicDomain ? { topicDomain: binding.topicDomain } : {}),
       ...(binding.groupDomain ? { groupDomain: binding.groupDomain } : {}),
@@ -383,10 +387,15 @@ function bindingFor(api: any, active: ActiveWorkspace, runtimeSessionKey: string
   };
 }
 
-function adapterFor(api: any, runtimeSessionKey: string): OpenClawObservationRuntimeAdapter | null {
+function adapterFor(api: any, runtimeSessionKey: string, channelHook = false): OpenClawObservationRuntimeAdapter | null {
   if (generation.signal.aborted) return null;
   const active = activeWorkspace(api, runtimeSessionKey);
   if (!active) return null;
+  if (channelHook && memoryObservationBinding(active.projection, runtimeSessionKey)?.gatewayProfileId) return null;
+  return workspaceAdapter(api, active);
+}
+
+function workspaceAdapter(api: any, active: ActiveWorkspace) {
   const key = `${active.workspaceId}\0${active.workspace}`;
   let adapter = adapters.get(key);
   if (!adapter) {
@@ -405,6 +414,40 @@ function adapterFor(api: any, runtimeSessionKey: string): OpenClawObservationRun
     adapters.set(key, adapter);
   }
   return adapter;
+}
+
+// Dashboard turns lack channel receipts. Only after exact SDK confirmation
+// normalize the persisted pair to the existing adapter's OpenClaw transport.
+// The source ID is local to Engram. The host transcript is never modified.
+async function completeProfileTurn(api: any, event: any, context: any, binding: MemoryObservationBindingV1) {
+  try {
+    const profile = await confirmedProfile(api.runtime, event, context, "complete");
+    if (!profile?.turn || profile.profileId !== binding.gatewayProfileId) return;
+    const { messageId, message, response } = profile.turn;
+    const { sessionKey, sessionId, runId } = context;
+    const active = activeWorkspace(api, sessionKey);
+    if (!active || active.workspaceId !== profile.agentId || active.workspace !== profile.workspace) return;
+    const live = memoryObservationBinding(active.projection, sessionKey);
+    if (live?.gatewayProfileId !== profile.profileId || live?.scopeId !== `domain:${profile.agentId}:${profile.domainName}`) return;
+    if (generation.signal.aborted) return;
+    const adapter = workspaceAdapter(api, active);
+    const channel = "openclaw";
+    const sourceId = "channel-user:v1:" + createHash("sha256")
+      .update(JSON.stringify([channel, profile.profileId, sessionKey, messageId])).digest("hex");
+    const user = { ...message, idempotencyKey: sourceId,
+      __openclaw: { senderIsOwner: true, transport: { channel, messageId } } };
+    const run = { sessionKey, sessionId, runId, trigger: "user" };
+    safe(api, "profile_turn", () => {
+      const received = adapter.captureMessageReceived({ messageId, senderId: profile.profileId,
+        timestamp: message.timestamp }, { sessionKey, channelId: channel });
+      if (received.status === "ignored") return received;
+      adapter.adoptPersistedUser({ message: user }, { sessionKey });
+      adapter.attachRun({ currentUserMessageId: sourceId }, run);
+      return adapter.completeAgentEnd({ success: true, runId, messages: [user, response] }, run);
+    });
+  } catch {
+    api.logger.warn?.("engram-memory-observation: profile turn could not be verified");
+  }
 }
 
 function reconcileConfiguredSpools(api: any, mode: "startup" | "periodic"): void {
@@ -704,7 +747,7 @@ export default definePluginEntry({
         const identity = resolveObservationMessageReceivedIdentity(event || {}, context || {});
         const channel = supportedChannel(event, context);
         if (!channel) return { status: "ignored", reason: "unsupported_transport" };
-        const adapter = adapterFor(api, identity.runtimeSessionKey);
+        const adapter = adapterFor(api, identity.runtimeSessionKey, true);
         if (!adapter) return { status: "ignored", reason: "scope_disabled" };
         return adapter.captureMessageReceived(
           { ...event, sessionKey: identity.runtimeSessionKey, messageId: identity.messageId, senderId: identity.actorId, channel },
@@ -719,9 +762,13 @@ export default definePluginEntry({
       // Cron prompts are persisted as user-shaped messages but do not represent
       // channel users and intentionally carry no transport/source-turn identity.
       if (isInternalCronWrite(event, context)) return;
+      // The dashboard has no inbound channel receipt. Verify the pair at agent_end.
+      if (context?.agentId && isProfileSession(context.sessionKey, context.agentId)
+        && event.message.__openclaw?.senderIdentity?.type === "profile"
+        && !event.message.__openclaw.transport?.channel) return;
       safe(api, "before_message_write", () => {
         const identity = resolveObservationPersistedUserIdentity(event || {}, context || {});
-        const adapter = adapterFor(api, identity.runtimeSessionKey);
+        const adapter = adapterFor(api, identity.runtimeSessionKey, true);
         if (!adapter) return { status: "ignored", reason: "scope_disabled" };
         return adapter.adoptPersistedUser(
           { ...event, sessionKey: identity.runtimeSessionKey },
@@ -733,7 +780,7 @@ export default definePluginEntry({
     const attach = (event: any, context: any) => {
       try {
         const identity = resolveObservationAgentRunIdentity(event || {}, context || {});
-        const adapter = adapterFor(api, identity.runtimeSessionKey);
+        const adapter = adapterFor(api, identity.runtimeSessionKey, true);
         if (!adapter) return { status: "ignored", reason: "scope_disabled" };
         if (context?.trigger !== "user") return;
         if (event?.currentUserMessageId === undefined)
@@ -750,9 +797,24 @@ export default definePluginEntry({
     api.on("agent_turn_prepare", (event: any, context: any) => {
       if (event?.currentUserMessageId !== undefined) return attach(event, context);
     });
-    api.on("before_prompt_build", attach);
+    // Before context delivery (default priority). Only prompt hooks expose
+    // the host lifetime guard needed to avoid writing after cancellation.
+    api.on("before_prompt_build", async (event: any, context: any) => {
+      try {
+        const profile = await confirmedProfile(api.runtime, event, context, "enroll");
+        if (profile) enrollSession(profile, () => context.hookInvocation.assertActive());
+      } catch {
+        api.logger.warn?.("engram-memory-observation: project enrollment skipped");
+      }
+      return attach(event, context);
+    }, { priority: 1 });
 
     api.on("agent_end", (event: any, context: any) => {
+      if (context?.sessionKey && context?.agentId && isProfileSession(context.sessionKey, context.agentId)) {
+        const active = activeWorkspace(api, context.sessionKey);
+        const binding = active && memoryObservationBinding(active.projection, context.sessionKey);
+        if (binding?.gatewayProfileId) return completeProfileTurn(api, event, context, binding);
+      }
       safe(api, "agent_end", () => {
         const identity = resolveObservationAgentRunIdentity(event || {}, context || {});
         const adapter = adapterFor(api, identity.runtimeSessionKey);

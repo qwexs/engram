@@ -1,6 +1,7 @@
 /** Read-only daily/index effect proof after an operational queue was retained
  * for less time than its immutable observation. Not source admission, current
  * policy readability, domain completion, debt closure or permission to replay. */
+import { isProjectSession } from "../domain-sessions.ts";
 import {lstatSync,readFileSync,realpathSync} from 'node:fs';
 import {dirname,join,relative,resolve} from 'node:path';
 import {sha256} from './ledger.ts';
@@ -28,7 +29,12 @@ export function persistedDailyEffectProof(workspace:string,observation:unknown,n
   const alias=json(w,join(root,'receipts/by-entry',entry.slice(7)+'.json'));
   const session=splitCanonicalSessionKey(o.scope.runtimeSessionKey);
   requireProof(session&&session.agentId===o.scope.workspaceId&&/^\d{4}-\d{2}-\d{2}$/.test(r.destinationDate));
-  const path=join(w,'memory','agent-'+session.agentId,session.sessionKey,r.destinationDate+'.md');
+  // Historical receipts must remain verifiable after a session is unbound.
+  const slug=r.qmdBinding?.collection?.match(/^domain-([A-Za-z0-9][A-Za-z0-9_-]*)$/)?.[1];
+  const project=slug && isProjectSession(o.scope.runtimeSessionKey,session.agentId)
+    && o.scope.scopeClass==="project" && o.scope.scopeId===`domain:${session.agentId}:${slug}`;
+  const rootDir=project?join(w,"memory/domains",slug):join(w,"memory","agent-"+session.agentId,session.sessionKey);
+  const path=join(rootDir,r.destinationDate+'.md');
   const rendered=renderDailyNoteEntry(o,entry),marker=`<!-- engram-entry:${entry} -->`;
   requireProof(equal(r,alias)&&r.schema==='engram.memory-apply-receipt.v1'&&r.consumer==='daily-note'&&r.status==='applied'&&r.canonicalMutation===true
    &&equal(r.producer,DAILY_NOTE_APPLICATOR)&&r.operationId===operation&&r.destinationEntryId===entry

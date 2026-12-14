@@ -144,6 +144,7 @@ For full architecture: [references/architecture.md](references/architecture.md)
 | Session Type | Memory Scope | KG Access | Daily Notes |
 |---|---|---|---|
 | Authorized direct chat | Own KG + explicitly readable collections | Typed ingress only | Ownership-aware |
+| [Explicit project sessions](references/domain-sessions.md) | One shared domain collection | ❌ | Shared domain daily notes, exact session receipts |
 | Group (topic) | Domain context only | ❌ | ✅ (own session) |
 | Subagent (cleanup:delete) | Domain only | ❌ | ❌ (uses changelog) |
 

@@ -4,9 +4,10 @@
 //   --session main --agent-id main --section events --text "текст записи"
 //   --retrieval-id heartbeat-lock --retrieval-title "Heartbeat stale-lock repair"
 
+import { resolveSessionDomain } from "../src/domain-sessions.ts";
 import { randomUUID } from "node:crypto";
 import { beginAnonymousWrite, prepareDaily, publishDailyFile, marker, hasDailyEntry, handoffDaily } from "../src/qmd/daily-handoff.ts";
-import { join, dirname, isAbsolute, resolve } from "path";
+import { join, dirname, isAbsolute, resolve, relative } from "path";
 import { realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { loadEngramConfig } from "./config.js";
 import { withDailyNoteLock } from "../src/daily-note-lock.ts";
@@ -90,8 +91,11 @@ const config = loadEngramConfig(workspace);
 const splitSession = splitCanonicalSessionKey(opts.session);
 const agentId = opts["agent-id"] || splitSession?.agentId || config.agent.replace(/^agent-/, "") || "main";
 const session = splitSession?.sessionKey || normalizeSessionSegment(opts.session);
+if (splitSession && splitSession.agentId !== agentId) throw Error("Invalid daily owner for session key");
+const domain = splitSession && resolveSessionDomain(workspace, agentId, opts.session);
+if (domain && config.workspace?.id !== agentId) throw Error("daily domain workspace mismatch");
 const RUNTIME_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-if (session && RUNTIME_UUID_RE.test(session)) {
+if (!domain && session && RUNTIME_UUID_RE.test(session)) {
   console.error(`❌ --session не может быть runtime/turn UUID: "${opts.session}". Передайте стабильный canonical session key.`);
   process.exit(1);
 }
@@ -99,7 +103,7 @@ if (!session) {
   console.error(`❌ Небезопасный или пустой --session: "${opts.session}"`);
   process.exit(1);
 }
-if ((sectionKey === "events" || sectionKey === "decisions") && observerOwnsDailyCapture(workspace, agentId, session)) {
+if ((sectionKey === "events" || sectionKey === "decisions") && observerOwnsDailyCapture(workspace, agentId, opts.session)) {
   console.error("Observer owns Events/Decisions in this partition; foreground capture is disabled.");
   process.exit(1);
 }
@@ -129,18 +133,19 @@ const operationId = opts["operation-id"] ?? randomUUID();
 const entry = `- ${text}`;
 const render = stamp => recordKind ? ["", `### ${stamp} — ${recordKind}`, "", entry].join("\n") : entry;
 if (coordinated && (agentId !== (config.workspace?.id ?? config.agent.replace(/^agent-/, ""))
-  || (splitSession && splitSession.agentId !== agentId) || text.includes("<!-- engram-daily:"))) {
+  || text.includes("<!-- engram-daily:"))) {
   throw Error("Invalid daily owner or reserved marker");
 }
 const day = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
 const op = coordinated ? prepareDaily({
+  ...(domain ? { project: { key: opts.session, domain: domain.domainName } } : {}),
   workspace, owner: agentId, session, operationId, day, anonymous: opts["operation-id"] === undefined,
   payload: JSON.stringify([sectionKey, text, retrievalId, retrievalTitle]), render,
 }) : null;
 const today = op?.day ?? day;
 const recordTimestamp = recordKind ? op?.timestamp ?? new Date().toISOString() : null;
 
-const noteDir = join(workspace, "memory", `agent-${agentId}`, session);
+const noteDir = domain?.domainDir ?? join(workspace, "memory", `agent-${agentId}`, session);
 const notePath = join(noteDir, `${today}.md`);
 const retrievalDir = join(noteDir, "retrieval");
 const retrievalPath = retrievalId ? join(retrievalDir, `${today}-${retrievalId}.md`) : null;
@@ -170,7 +175,10 @@ const entryLines = [...(op ? [marker(op)] : []), render(recordTimestamp)];
 let replay = false;
 withDailyNoteLock(notePath, () => {
   if (!existsSync(noteDir)) mkdirSync(noteDir, { recursive: true });
-  if (op && (realpathSync(noteDir) !== noteDir || (existsSync(notePath) && realpathSync(notePath) !== notePath))) {
+  if (domain && resolveSessionDomain(workspace, agentId, opts.session)?.domainDir !== noteDir) {
+    throw Error("daily domain assignment changed");
+  }
+  if ((op || domain) && (realpathSync(noteDir) !== noteDir || (existsSync(notePath) && realpathSync(notePath) !== notePath))) {
     throw Error("Unsafe daily path");
   }
   const content = existsSync(notePath) ? readFileSync(notePath, "utf8") : buildTemplate(today);
@@ -208,7 +216,7 @@ withDailyNoteLock(notePath, () => {
   }
 
   if (retrievalPath) {
-    const sourcePath = `memory/agent-${agentId}/${session}/${today}.md`;
+    const sourcePath = relative(workspace, notePath);
     const retrievalCard = `# ${retrievalTitle}
 
 - **Type:** retrieval event card
@@ -236,6 +244,7 @@ if (op) {
   }
 } else await markWorkspaceQmdDirty({
   workspace,
+  ...(domain ? { collections: [`domain-${domain.domainName}`] } : {}),
   reason: `daily-note-append:${sectionKey}`,
 });
 

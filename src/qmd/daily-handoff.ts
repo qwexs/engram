@@ -1,3 +1,4 @@
+import { resolveSessionDomain } from "../domain-sessions.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
@@ -46,6 +47,7 @@ export function publishDailyFile(path: string, value: string) {
 
 type Intent = {
   key: string; input: string; owner: string; session: string; day: string;
+  project?: { key: string; domain: string };
   anonymous?: { pid: number; host: string; phase: "prepared" | "writing" };
   timestamp: string; index: string; bodyHash: string; length: number;
 };
@@ -56,6 +58,11 @@ const paths = (workspace: string, key: string) => ({
 export function dailyPath(workspace: string, op: Intent) {
   check(/^[\w.-]+$/.test(op.owner) && !!op.session && normalizeSessionSegment(op.session) === op.session
     && !op.session.includes("*") && /^\d{4}-\d{2}-\d{2}$/.test(op.day), "invalid destination");
+  if (op.project) {
+    const domain = resolveSessionDomain(workspace, op.owner, op.project.key);
+    if (!domain || domain.domainName !== op.project.domain) throw Error("daily domain assignment changed");
+    return join(domain.domainDir, op.day + ".md");
+  }
   return join(workspace, "memory", "agent-" + op.owner, op.session, op.day + ".md");
 }
 
@@ -68,12 +75,13 @@ function readIntent(path: string, key: string): Intent {
 
 export function prepareDaily(input: {
   workspace: string; owner: string; session: string; operationId: string; day: string;
+  project?: Intent["project"];
   anonymous?: boolean; payload: string; render: (timestamp: string) => string;
 }) {
   const { workspace, owner, session, operationId, day } = input;
   check(typeof operationId === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(operationId), "invalid operation ID");
   const key = digest(operationId);
-  const fingerprint = digest(JSON.stringify([owner, session, input.payload]));
+  const fingerprint = digest(JSON.stringify([owner, session, input.payload, ...(input.project ? [input.project] : [])]));
   const { pending, done } = paths(workspace, key);
   const index = resolveQmdContext({ value: workspace, source: "explicit" }).physicalIndex.key;
   directory(dirname(pending));
@@ -91,6 +99,7 @@ export function prepareDaily(input: {
     const timestamp = new Date().toISOString();
     const body = input.render(timestamp);
     const op: Intent = { key, owner, session, day, timestamp, input: fingerprint, index,
+      ...(input.project ? { project: input.project } : {}),
       ...(input.anonymous ? { anonymous: { pid: process.pid, host: localHost(), phase: "prepared" as const } } : {}),
       bodyHash: digest(body), length: body.length };
     const note = dailyPath(workspace, op);
@@ -128,7 +137,7 @@ export async function handoffDaily(workspace: string, op: Intent, recovery?: Rec
   check(hasDailyEntry(workspace, op, readFileSync(note, "utf8")), "awaiting Markdown");
   const context = resolveQmdContext({ value: workspace, source: "explicit" });
   check(context.physicalIndex.key === op.index, "index drift");
-  const runtimeSessionKey = "agent:" + op.owner + ":" + op.session;
+  const runtimeSessionKey = op.project?.key ?? "agent:" + op.owner + ":" + op.session;
   const destinationAt = op.day + "T12:00:00.000Z";
   const common = { workspace, runtimeSessionKey, timezone: "UTC", context };
   const pinnedResolver = () => {

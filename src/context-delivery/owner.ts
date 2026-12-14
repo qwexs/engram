@@ -114,6 +114,8 @@ export class ContextDeliveryOwner {
       domainName = null;
     }
 
+    if (scope.kind === "domain-session" && !domainName) return { context: null, receipt: null };
+
     let personSubjects: string[] = [];
     try {
       personSubjects = resolvePersonSubjects({
@@ -158,6 +160,9 @@ export class ContextDeliveryOwner {
         now: this.dependencies.now?.(),
       }), "SOURCE_INVALID"),
     ];
+    if (scope.kind === "domain-session" && resolveDeliveryScope(identity)?.projectDomain?.domainName !== domainName) {
+      return { context: null, receipt: null };
+    }
     const sourceSet = splitSourceOutcomes(outcomes);
     const plan = planDelivery({
       identity,

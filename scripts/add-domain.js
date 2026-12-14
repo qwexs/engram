@@ -3,6 +3,7 @@
 // Создать новый домен (субагент, cron-задача или Telegram-топик) с persistent memory
 // Usage: bun skills/engram/scripts/add-domain.js --domain <name> [options]
 
+import { projectSessionKeys } from "../src/domain-sessions.ts";
 import { parseArgs } from 'node:util';
 import { mkdirSync, readdirSync, existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { findLatestDailyNoteWithContent, parseMarkdownSections, buildAutoDerivedStatus } from './_lib/auto-derive-status.js';
@@ -15,6 +16,7 @@ import { buildDomainPayload } from '../hooks/_lib/domain-inject.ts';
 const { values: args } = parseArgs({
   options: {
     'domain': { type: 'string' },
+    'session-key': { type: 'string', multiple: true },
     'workspace': { type: 'string' },
     'description': { type: 'string', default: '' },
     'type': { type: 'string', default: 'dev-project' },
@@ -48,6 +50,7 @@ Usage:
 Options:
   --domain <name>            Имя домена (латиница, дефисы)
   --workspace <absolute>     Целевой workspace; по умолчанию текущий каталог.
+  --session-key <key>        Полный ключ сессии dev-project. Можно повторять.
   --description <text>       Описание домена
   --type <type>              Тип домена:
                                dev-project    — development project (default)
@@ -467,6 +470,13 @@ const engramConfig = readEngramConfig();
 // "agent-" перед {{AGENT_ID}} только для собственного daily-note пути.
 const agentIdRaw = engramConfig.agent || engramConfig.agentId || process.env.ENGRAM_AGENT_ID || 'agent-main';
 const agentId = agentIdRaw.replace(/^agent-/, '');
+const sessionKeys = args['session-key'];
+if (sessionKeys) {
+  projectSessionKeys({ type: domainType, sessionKeys }, engramConfig.workspace?.id ?? agentId);
+  if (Object.values(registry.domains).some(entry => sessionKeys.some(key => entry?.sessionKeys?.includes(key)))) {
+    throw new Error("project session is already bound to another domain");
+  }
+}
 const workspaceName = engramConfig.workspace?.name || process.env.ENGRAM_WORKSPACE_NAME || basename(WORKSPACE);
 const operator = engramConfig.operator || process.env.ENGRAM_OPERATOR || 'Operator (см. workspace AGENTS.md)';
 const replacements = {
@@ -612,6 +622,7 @@ const typeDefaults = DEFAULTS_BY_TYPE[domainType] ?? {
 
 registry.domains[domain] = {
   type: domainType,
+  ...(sessionKeys ? { sessionKeys } : {}),
   cadenceDays: typeDefaults.cadenceDays,
   staleAfterDays: typeDefaults.staleAfterDays,
   ...(typeDefaults.cadenceAdaptive != null ? { cadenceAdaptive: typeDefaults.cadenceAdaptive, cadenceAdaptiveWindowDays: typeDefaults.cadenceAdaptiveWindowDays } : {}),
@@ -642,10 +653,10 @@ console.log(`  ✅ registry.json (${registryBits.join(', ')})`);
 // Register QMD collections through the typed provisioning core. Registration
 // never performs qmd update or embed; freshness is a coordinator concern.
 const collectionsToRegister = [
-  { name: 'domains', path: join(WORKSPACE, 'memory', 'domains'), label: 'shared domains' },
+  ...(sessionKeys ? [] : [{ name: 'domains', path: join(WORKSPACE, 'memory', 'domains'), label: 'shared domains' }]),
   { name: `domain-${domain}`, path: join(WORKSPACE, 'memory', 'domains', domain), label: `domain-${domain}` },
 ];
-if (kgEntity) {
+if (kgEntity && !sessionKeys) {
   const entityPath = join(WORKSPACE, 'life', kgEntity);
   if (existsSync(entityPath)) {
     collectionsToRegister.push({ name: `life-projects-${domain}`, path: entityPath, label: `life-projects-${domain}` });
@@ -676,7 +687,7 @@ const newCollections = [`domain-${domain}`];
 if (kgEntity) newCollections.push(`life-projects-${domain}`);
 let propagated = 0;
 for (const [name, entry] of Object.entries(registry.domains || {})) {
-  if (entry.metaDomain === true && name !== domain && domainType !== 'meta-domain' && Array.isArray(entry.qmdCollections)) {
+  if (!sessionKeys && entry.metaDomain === true && name !== domain && domainType !== 'meta-domain' && Array.isArray(entry.qmdCollections)) {
     const added = [];
     for (const col of newCollections) {
       if (!entry.qmdCollections.includes(col)) {
@@ -717,7 +728,10 @@ console.log(`
    QMD:          ${topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
 
 Использование:
-${['topic-thread', 'peer-direct', 'group-direct', 'meta-domain'].includes(domainType)
+${sessionKeys ? `  Сессий: ${sessionKeys.length}. Общая коллекция: domain-${domain}.
+  Передавай полный ключ в daily-note-append --session.
+  Проверь контекст и Worker по references/domain-sessions.md.`
+  : ['topic-thread', 'peer-direct', 'group-direct', 'meta-domain'].includes(domainType)
   ? `  1. agents.md — краткие роль/процесс/границы, полная доставка при bootstrap.
   2. Events/Decisions: ownership из workspace AGENTS; не дублировать Worker.
   3. Без активной binding — foreground fallback; без trusted session — блокер.

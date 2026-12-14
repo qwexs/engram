@@ -26,7 +26,7 @@ export function authorizeKgContext(options: {
   workspaceId: string;
   scope: CanonicalDeliveryScope;
 }): boolean {
-  if (options.scope.kind === "group-direct" || options.scope.kind === "topic-thread") return false;
+  if (options.scope.kind !== "main" && options.scope.kind !== "peer-direct") return false;
   const authority = readJson(resolve(options.workspace, "memory-state/kg-v3/authority.json"));
   const grants = readJson(resolve(options.workspace, "memory-state/kg-v3/runtime-grants.json"));
   if (authority.schema !== "engram.kg-v3-authority.v1" || authority.workspaceId !== options.workspaceId
@@ -90,7 +90,7 @@ export function buildRuleContextTarget(options: {
   domainName?: string | null;
   personSubjects?: string[];
 }): RuleContextTargetV1 {
-  const multiPerson = options.scope.kind === "group-direct" || options.scope.kind === "topic-thread";
+  const multiPerson = options.scope.kind !== "main" && options.scope.kind !== "peer-direct";
   return {
     workspaceId: options.workspaceId,
     sessionKind: options.scope.kind,

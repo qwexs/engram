@@ -1,3 +1,4 @@
+import { dailyNoteDirectory } from "../domain-sessions.ts";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -491,7 +492,7 @@ export class DailyNoteCanaryApplicator {
     const split = splitCanonicalSessionKey(observation.scope.runtimeSessionKey);
     if (!split) throw new DailyNoteApplicatorError("SESSION_INVALID", "runtime session key cannot map to a daily-note partition");
     const destinationDate = dateInTimezone(observation.sourceCompletedAt, policy.timezone);
-    const notePath = join(this.workspace, "memory", `agent-${split.agentId}`, split.sessionKey, `${destinationDate}.md`);
+    const notePath = join(dailyNoteDirectory(this.workspace, observation.scope.runtimeSessionKey, observation.scope.scopeId), `${destinationDate}.md`);
     if (policy.qmdBinding && "bindingDigest" in policy.qmdBinding
       && resolve(dirname(notePath)) !== resolve(policy.qmdBinding.canonicalRoot)) {
       throw new DailyNoteApplicatorError("QMD_BINDING_UNAVAILABLE", "canonical destination is outside the exact QMD binding root");
@@ -514,6 +515,9 @@ export class DailyNoteCanaryApplicator {
       }
       const currentPolicy = this.resolveEffectivePolicy(currentActivePolicy, observation);
       if (currentPolicy.policyDigest !== policy.policyDigest) return this.requeue(claimed, "kill_switch_or_policy_changed", now);
+      if (dailyNoteDirectory(this.workspace, observation.scope.runtimeSessionKey, observation.scope.scopeId) !== dirname(notePath)) {
+        throw new DailyNoteApplicatorError("POLICY_DENIED", "daily-note destination changed");
+      }
       const rendered = renderDailyNoteEntry(observation, destinationEntryId);
       const currentContent = existsSync(notePath) ? readFileSync(notePath, "utf8") : noteTemplate(destinationDate);
       const anchor = `<!-- engram-entry:${destinationEntryId} -->`;

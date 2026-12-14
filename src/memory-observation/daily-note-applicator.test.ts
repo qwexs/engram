@@ -785,3 +785,25 @@ describe("daily-note canary applicator", () => {
     expect(applicator.readReceipt(value.observationId)?.qmdBinding?.canonicalRoot).toBe(originalRoot);
   });
 });
+
+test("two project sessions write one diary once per observation, with independent receipts", async () => {
+  const root = workspace();
+  const dir = join(root, "memory/domains/alpha");
+  mkdirSync(dir, { recursive: true });
+  const sessionKeys = ["agent:team:thread:1", "agent:team:thread:2"];
+  writeFileSync(join(dir, "../registry.json"), JSON.stringify({ domains: { alpha: { type: "dev-project", sessionKeys } } }));
+  for (const key of sessionKeys) {
+    const exactScope = { workspaceId: "team", runtimeSessionKey: key, scopeClass: "project" as const, scopeId: "domain:team:alpha" };
+    const value = observation({ traceId: sha256(key), scope: exactScope });
+    persist(root, value);
+    const apply = () => new DailyNoteCanaryApplicator({ workspace: root,
+      resolveActivePolicy: () => policy({ workspaceId: "team", exactScope }) });
+    const result = await apply().processOne(new Date("2026-08-26T21:32:00Z"));
+    expect(result.status).toBe("applied");
+    if (result.status !== "applied") throw Error(result.status);
+    expect(result.receipt.scope).toEqual(exactScope);
+    expect(result.receipt.destinationRef).toStartWith("memory/domains/alpha/2026-08-27.md#");
+    expect((await apply().processOne(new Date("2026-08-26T21:33:00Z"))).status).toBe("idle");
+  }
+  expect(count(readFileSync(join(dir, "2026-08-27.md"), "utf8"), "<!-- engram-entry:sha256:")).toBe(2);
+});

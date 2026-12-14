@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import {
-  parseCanonicalSessionKey,
+  isDeliveryKey,
   parseDeliveryOwnerPolicy,
   sealDeliveryOwnerPolicy,
   type DeliveryOwnerPolicyV2,
@@ -45,7 +45,7 @@ export type DeliveryOwnershipDecision = {
 };
 
 export function deliveryOwnershipDecision(policy: DeliveryOwnerPolicyV2, sessionKey: string): DeliveryOwnershipDecision {
-  if (!parseCanonicalSessionKey(sessionKey)) throw new Error("delivery owner policy received a non-canonical session key");
+  if (!isDeliveryKey(sessionKey)) throw new Error("delivery owner policy received a non-canonical session key");
   if (policy.mode === "legacy") return { legacyMayDeliver: true, pluginMayDeliver: false, pluginObserves: false };
   if (policy.mode === "shadow") return { legacyMayDeliver: true, pluginMayDeliver: false, pluginObserves: true };
   if (policy.mode === "active") return { legacyMayDeliver: false, pluginMayDeliver: true, pluginObserves: true };

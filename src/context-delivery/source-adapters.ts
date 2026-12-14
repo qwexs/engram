@@ -113,10 +113,14 @@ export function resolveDomainContextSource(options: {
   if (!binding) return { source: "domain", status: "omitted", reason: "DOMAIN_UNBOUND" };
 
   const domainBase = `memory/domains/${binding.domainName}`;
-  const decisions = readInside(options.workspace, `${domainBase}/decisions.md`);
-  const status = readInside(options.workspace, `${domainBase}/status.md`);
-  const changelog = readInside(options.workspace, `${domainBase}/changelog.md`);
-  const agents = readInside(options.workspace, `${domainBase}/agents.md`);
+  const readDomain = (name: string) => binding.domainType === "dev-project"
+    ? readInside(binding.domainDir, `${name}.md`)
+    : readInside(options.workspace, `${domainBase}/${name}.md`);
+  const decisions = readDomain("decisions");
+  const status = readDomain("status");
+  const changelog = readDomain("changelog");
+  const instructions = binding.domainType === "dev-project" ? "workflow" : "agents";
+  const agents = readDomain(instructions);
   const registryAfter = readInside(options.workspace, "memory/domains/registry.json");
   if (sha256(registryBefore) !== sha256(registryAfter)) {
     return { source: "domain", status: "omitted", reason: "SNAPSHOT_UNAVAILABLE" };
@@ -138,9 +142,9 @@ export function resolveDomainContextSource(options: {
     }
     throw error;
   }
-  const stableFiles = { decisions, status, changelog, agents };
+  const stableFiles = { decisions, status, changelog, [instructions]: agents };
   for (const [name, value] of Object.entries(stableFiles)) {
-    if (sha256(readInside(options.workspace, `${domainBase}/${name}.md`)) !== sha256(value)) {
+    if (sha256(readDomain(name)) !== sha256(value)) {
       return { source: "domain", status: "omitted", reason: "SNAPSHOT_UNAVAILABLE" };
     }
   }

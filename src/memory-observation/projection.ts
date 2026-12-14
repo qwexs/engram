@@ -1,6 +1,7 @@
+import { readSessionDomains } from "../domain-sessions.ts";
 import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { assertTopicDomainRegistry, validTopicBinding, type TopicDomainBinding } from "./topic-bindings.ts";
@@ -14,6 +15,29 @@ export const MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 = "engram.memory-observatio
 export const MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 = "engram.memory-observation-rollout.v5" as const;
 
 export const MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 = "engram.memory-observation-rollout.v6" as const;
+
+export const PROJECT_SESSIONS_SCHEMA = "engram.memory-observation-rollout.v8" as const;
+
+export function assertProjectWorkspace(entries: any, workspace: string, workspaceId: string): void {
+  const agent = Array.isArray(entries) ? entries.find(row => row.id === workspaceId) : entries?.[workspaceId];
+  if (!agent?.workspace || realpathSync(agent.workspace) !== realpathSync(workspace)) {
+    throw new Error("project agent workspace mismatch");
+  }
+}
+
+export function configuredProjectSessions(workspace: string, workspaceId: string, names: string[]): MemoryObservationBindingV1[] {
+  if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string")
+    || new Set(names).size !== names.length || workspaceId === "main") {
+    throw new Error("expected distinct project domains outside main");
+  }
+  const registry = readSessionDomains(workspace, workspaceId);
+  const bindings = names.flatMap(name => (registry.domain(name)?.keys ?? []).map((runtimeSessionKey): MemoryObservationBindingV1 => ({
+    runtimeSessionKey, scopeClass: "project", scopeId: `domain:${workspaceId}:${name}`,
+    requireOwner: false, allowedChannels: ["openclaw"],
+  })));
+  if (bindings.length > 20) throw new Error("project exceeds the Worker limit of 20 exact bindings");
+  return bindings.sort((a, b) => a.runtimeSessionKey.localeCompare(b.runtimeSessionKey));
+}
 
 export type MemoryObservationQmdBindingV1 = {
   collection: string;
@@ -42,10 +66,13 @@ export type MemoryObservationProjectionV1 = {
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5
     | typeof MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6
+    | typeof PROJECT_SESSIONS_SCHEMA
     | typeof PEER_PROJECTION_SCHEMA;
   workspaceId: string;
   enabled: boolean;
   mode: "shadow" | "canary";
+  // v8 persists only the approved domains. Exact bindings live for one read.
+  sessionDomains?: string[];
   bindings: MemoryObservationBindingV1[];
   pluginDigest: `sha256:${string}`;
   inference: {
@@ -209,6 +236,10 @@ function validEvaluation(value: unknown, schema: MemoryObservationProjectionV1["
     && token(batch.schedulerId, 300));
 }
 
+export function storedProjection(projection: MemoryObservationProjectionV1): MemoryObservationProjectionV1 {
+  return projection.schema === PROJECT_SESSIONS_SCHEMA ? { ...projection, bindings: [] } : projection;
+}
+
 export function memoryObservationProjectionPath(workspace: string): string {
   return join(resolve(workspace), "memory-state", "memory-observation", "projection.json");
 }
@@ -227,14 +258,21 @@ export function resolveMemoryObservationProjection(options: {
     throw new MemoryObservationProjectionError("memory observation projection is invalid");
   }
   const projection = value as MemoryObservationProjectionV1;
+  if (projection.schema === PROJECT_SESSIONS_SCHEMA) {
+    if (!Array.isArray(projection.bindings) || projection.bindings.length || !projection.sessionDomains) {
+      throw new MemoryObservationProjectionError("project sessions require domain selectors only");
+    }
+    try { projection.bindings = configuredProjectSessions(options.workspace, options.workspaceId, projection.sessionDomains); }
+    catch (error) { throw new MemoryObservationProjectionError(`project domain validation failed: ${String(error)}`); }
+  }
   const limits = projection.limits;
   const inference = projection.inference;
-  if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6, PEER_PROJECTION_SCHEMA].includes(projection.schema as any)
+  if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6, PEER_PROJECTION_SCHEMA, PROJECT_SESSIONS_SCHEMA].includes(projection.schema as any)
     || projection.workspaceId !== options.workspaceId
     || projection.enabled !== true
     || !["shadow", "canary"].includes(projection.mode)
     || !Array.isArray(projection.bindings)
-    || projection.bindings.length < 1
+    || (projection.schema !== PROJECT_SESSIONS_SCHEMA && projection.bindings.length < 1)
     || projection.bindings.length > 20
     || projection.bindings.some((binding) => !validBinding(binding, projection.schema))
     || new Set(projection.bindings.map((binding) => binding.runtimeSessionKey)).size !== projection.bindings.length
@@ -275,6 +313,13 @@ export function resolveMemoryObservationProjection(options: {
   if (options.expectedPluginDigest && projection.pluginDigest !== options.expectedPluginDigest) {
     throw new MemoryObservationProjectionError("memory observation plugin digest mismatch");
   }
+  if (projection.schema === PROJECT_SESSIONS_SCHEMA) {
+    if (projection.workspaceId === "main" || projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron"
+      || !projection.captureOwnership || !projection.consumers?.dailyNote.qmdBinding
+      || !("resolver" in projection.consumers.dailyNote.qmdBinding)) {
+      throw new MemoryObservationProjectionError("project sessions require batch ownership and a pinned QMD resolver");
+    }
+  }
   if (projection.schema === PEER_PROJECTION_SCHEMA) {
     if (projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron"
       || !projection.captureOwnership || !projection.consumers?.dailyNote.qmdBinding
@@ -307,7 +352,7 @@ export function memoryObservationEvaluationMode(
 }
 
 export function supportsExactBindingSet(schema: unknown): boolean {
-  return schema === PEER_PROJECTION_SCHEMA || isGroupProjectionSchema(schema);
+  return schema === PROJECT_SESSIONS_SCHEMA || schema === PEER_PROJECTION_SCHEMA || isGroupProjectionSchema(schema);
 }
 
 export function memoryObservationBinding(

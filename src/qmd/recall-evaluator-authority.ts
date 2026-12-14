@@ -1,3 +1,4 @@
+import { dailyNoteDirectory } from "../domain-sessions.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { contextError } from "../cli/errors.ts";
@@ -409,7 +410,7 @@ function validateReceipt(options: {
   const split = splitCanonicalSessionKey(observation.scope.runtimeSessionKey);
   if (!split) fail("SESSION_INVALID", "receipt scope cannot map to a canonical daily-note session.");
   const destinationDate = dateInTimezone(observation.sourceCompletedAt, options.timezone);
-  const destinationPath = join(options.workspace, "memory", `agent-${split.agentId}`, split.sessionKey, `${destinationDate}.md`);
+  const destinationPath = join(dailyNoteDirectory(options.workspace, observation.scope.runtimeSessionKey, observation.scope.scopeId), `${destinationDate}.md`);
   const destinationRef = `${relative(options.workspace, destinationPath)}#engram-entry:${destinationEntryId}`;
   const rendered = renderDailyNoteEntry(observation, destinationEntryId);
   const receiptQmdBinding = receipt.qmdBinding;

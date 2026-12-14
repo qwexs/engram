@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { acquireProcessLease } from "./process-lease.ts";
 import { sha256, type Digest, type JsonValue } from "./ledger.ts";
-import { resolveMemoryObservationProjection } from "./projection.ts";
+import { PROJECT_SESSIONS_SCHEMA, resolveMemoryObservationProjection } from "./projection.ts";
 import { evaluationQuality, readModelTransition } from "./model-transition.ts";
 import { CONTEXTUAL_PROMPT_VERSION } from "./contextual-observation.ts";
 import { BATCH_SHADOW_PROMPT_VERSION } from "./batch-shadow-runner.ts";
@@ -40,6 +40,7 @@ export function planProfileSwitch(o: { workspace: string; workspaceId: string; m
   boundary: ProviderBoundary; legacyBoundaries?:Record<string,ProviderBoundary>; approvedBy: string; approvedAt: string; qualification: ModelQualification }): ProfileSwitchPlan {
   if (realpathSync(o.workspace) !== o.workspace || !o.approvedBy || !Number.isFinite(Date.parse(o.approvedAt))) throw Error("PROFILE_OPERATOR_AUTHORITY_REQUIRED");
   const projection = resolveMemoryObservationProjection(o);
+  if (projection.schema === PROJECT_SESSIONS_SCHEMA) throw Error("PROFILE_REQUIRES_STATIC_BINDINGS");
   if (projection.mode !== "canary" || projection.evaluation?.mode !== "batch-cron" || projection.captureOwnership?.owner !== "observer") throw Error("PROFILE_BATCH_OWNER_REQUIRED");
   // Fail closed on an unrelated stale legacy transition or quality rollout.
   readModelTransition(o.workspace, projection); evaluationQuality(o.workspace, projection);

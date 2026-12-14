@@ -547,3 +547,17 @@ describe("add-domain.js — meta-domain validation", () => {
     expect(entry.qmdCollections).toEqual(["coll1", "coll2"]); // empty strings filtered
   });
 });
+
+test("many session keys register one collection and do not widen meta-domain access", async () => {
+  await Bun.write(join(workspace, "engram.json"), JSON.stringify({ agent: "agent-team", workspace: { id: "team" } }));
+  await Bun.write(join(workspace, "memory/domains/registry.json"), JSON.stringify({
+    domains: { shared: { type: "meta-domain", metaDomain: true, qmdCollections: ["shared"] } },
+  }));
+  const keys = ["agent:team:thread:1", "agent:team:thread:2"];
+  const result = runAddDomain(["--domain", "alpha", ...keys.flatMap(key => ["--session-key", key])]);
+  expect(result.exitCode).toBe(0);
+  expect(readRegistry().domains.alpha.sessionKeys).toEqual(keys);
+  expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared"]);
+  expect(result.stdout.match(/QMD collection (?:not )?registered/g)).toHaveLength(1);
+  expect(result.stdout).toContain("domain-alpha");
+});

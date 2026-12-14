@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
-import { supportsExactBindingSet } from "../src/memory-observation/projection.ts";
 import { configuredGroupDirectBindings } from "../src/memory-observation/group-bindings.ts";
 import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-observation/group-bindings.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -27,7 +26,8 @@ import {
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5,
-  memoryObservationProjectionPath,
+  assertProjectWorkspace, supportsExactBindingSet, configuredProjectSessions, PROJECT_SESSIONS_SCHEMA,
+  resolveMemoryObservationProjection, memoryObservationProjectionPath,
   type MemoryObservationProjectionV1,
 } from "../src/memory-observation/projection.ts";
 import { hasExactInferenceModelAuthorization } from "../src/memory-observation/inference-boundary.ts";
@@ -145,7 +145,8 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
   pluginLlmPolicy: { allowModelOverride: boolean; allowedModels: unknown[] };
 } {
   const sessionKey = marker?.bindings?.[0]?.runtimeSessionKey;
-  const agentId = typeof sessionKey === "string" ? sessionKey.match(/^agent:([^:]+):/)?.[1] ?? null : null;
+  const agentId = marker?.schema === PROJECT_SESSIONS_SCHEMA ? marker.workspaceId
+    : typeof sessionKey === "string" ? sessionKey.match(/^agent:([^:]+):/)?.[1] ?? null : null;
   const foregroundModel = agentId ? configuredAgentModel(agentId) : null;
   const expectedModel = marker?.inference?.model ?? null;
   const pluginLlmPolicy = configuredPluginLlmPolicy();
@@ -163,8 +164,13 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
       topicAuthorized = true;
     } catch { /* Missing or changed peer routes revoke activation. */ }
   }
+  if (marker?.schema === PROJECT_SESSIONS_SCHEMA) {
+    const entries = parsedConfigValue(runOpenClaw(["config", "get", "agents.entries"]));
+    assertProjectWorkspace(entries, workspace, workspaceId);
+    topicAuthorized = agentId === workspaceId;
+  }
   let personalAuthorized = false;
-  if (marker && agentId !== "main" && marker.evaluation?.mode === "batch-cron") {
+  if (marker && marker.schema !== PROJECT_SESSIONS_SCHEMA && agentId !== "main" && marker.evaluation?.mode === "batch-cron") {
     try {
       const binding = personalBatchBinding(configuredPersonalRoutes(), workspace, workspaceId, sessionKey!);
       personalAuthorized = JSON.stringify(marker.bindings) === JSON.stringify([binding]);
@@ -268,21 +274,27 @@ function ownershipReadBack(marker: any): boolean {
     && marker?.consumers?.dailyNote?.allowedObservationClasses?.length === 2);
 }
 
-function latestSourcePolicyDigest(workspace: string, runtimeSessionKey: string): `sha256:${string}` {
+function latestSourcePolicyDigest(workspace: string, keys: string[]): `sha256:${string}` {
   const directory = join(workspace, "memory-state", "memory-observation", "v1", "envelopes");
   const sourceDigest = runtimeSourcePolicyDigest(json(join(repository, "contracts", "memory-observation", "v1", "authority-policy.json")));
   if (!existsSync(directory)) return sourceDigest;
-  const candidates = readdirSync(directory).filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
-    .map((name) => json(join(directory, name)))
-    .filter((value) => (runtimeSessionKey.endsWith(":*")
-      ? value?.scope?.runtimeSessionKey?.startsWith(runtimeSessionKey.slice(0, -1))
-      : value?.scope?.runtimeSessionKey === runtimeSessionKey)
-      && typeof value?.sourceCompletedAt === "string"
-      && /^sha256:[a-f0-9]{64}$/.test(value?.policyDigest))
-    .sort((left, right) => right.sourceCompletedAt.localeCompare(left.sourceCompletedAt));
-  if (candidates.length === 0) return sourceDigest;
-  if (candidates[0].policyDigest !== sourceDigest) throw new Error("admitted source policy differs from the installed runtime contract");
-  return candidates[0].policyDigest;
+  // Read each envelope once, even when a domain contains many sessions.
+  const family = keys.length === 1 && keys[0]!.endsWith(":*") ? keys[0]!.slice(0, -1) : null;
+  const latest = new Map<string, { sourceCompletedAt: string; policyDigest: string }>();
+  for (const name of readdirSync(directory)) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const value = json(join(directory, name));
+    const key = value?.scope?.runtimeSessionKey;
+    if (typeof key !== "string" || !(family ? key.startsWith(family) : keys.includes(key))
+      || typeof value.sourceCompletedAt !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.policyDigest)) continue;
+    const selector = family ?? key;
+    const previous = latest.get(selector);
+    if (!previous || value.sourceCompletedAt.localeCompare(previous.sourceCompletedAt) > 0) latest.set(selector, value);
+  }
+  for (const entry of latest.values()) {
+    if (entry.policyDigest !== sourceDigest) throw new Error("admitted source policy differs from the installed runtime contract");
+  }
+  return sourceDigest;
 }
 
 function help(): void {
@@ -310,6 +322,7 @@ disable       Immediate local projection kill switch (--ack-rollback)
 Common:
   --workspace <absolute path>
   --session-key <full agent session key or agent:<id>:* for a v3 family canary>
+  --session-domains <slug,...>   exact dev-project sessions from registry (batch only; requires --qmd-manifest)
   --group-domains <slug,...>     v5 exact groups without topics (same fleet worker)
   --peer-session-keys <key,...>  exact account-scoped Telegram DMs (batch only; requires --qmd-manifest)
   --topic-domains <slug,...>     v4 exact group topics (instead of session-key/scope-id)
@@ -384,6 +397,11 @@ if (command === "status") {
   const marker = existsSync(projectionPath) ? json(projectionPath) : null;
   const plugin = inspectPlugin();
   const hostBoundary = hostInferenceBoundary(marker);
+  let exactBindingCount = Array.isArray(marker?.bindings) ? marker.bindings.length : 0;
+  if (marker?.schema === PROJECT_SESSIONS_SCHEMA) {
+    try { exactBindingCount = resolveMemoryObservationProjection({ workspace, workspaceId }).bindings.length; }
+    catch { exactBindingCount = 0; }
+  }
   console.log(JSON.stringify({
     schema: "engram.memory-observation-status.v1",
     workspaceId,
@@ -394,10 +412,11 @@ if (command === "status") {
     consumerReadBack: marker?.mode === "canary" ? {
       dailyNote: dailyNoteReadBack(marker),
       captureOwnership: ownershipReadBack(marker),
-      exactBindingCount: Array.isArray(marker?.bindings) ? marker.bindings.length : 0,
+      exactBindingCount,
     } : null,
     activeReadBack: Boolean(plugin.installed && plugin.enabled && plugin.status === "loaded"
       && plugin.digest === bundle.digest && marker?.enabled === true && marker?.pluginDigest === bundle.digest
+      && (marker?.schema !== PROJECT_SESSIONS_SCHEMA || exactBindingCount > 0)
       && (marker?.limits?.maxInferenceCalls !== 1
         || hostBoundary.active)
       && (marker?.mode !== "canary" || ((marker?.bindings?.length === 1 || supportsExactBindingSet(marker?.schema))
@@ -446,7 +465,21 @@ if (peerBindings) {
   assertPeerDomains(workspace, workspaceId, peerBindings);
   assertPeerHostRoutes(configuredPersonalRoutes(), workspace, workspaceId, peerBindings);
 }
-const exactBindings = peerBindings ?? topicBindings;
+const sessionDomains = options["session-domains"];
+if (sessionDomains !== undefined && (typeof sessionDomains !== "string" || !batchCommand || peerBindings || topicBindings
+  || options["scope-id"] || options["session-key"])) {
+  throw new Error("--session-domains requires batch mode without other scope options");
+}
+const projectDomains = typeof sessionDomains === "string" ? sessionDomains.split(",").map(name => name.trim()).sort() : null;
+const projectBindings = projectDomains ? configuredProjectSessions(workspace, workspaceId, projectDomains) : null;
+const projectCollections = projectBindings && new Map(projectBindings.map(b => [b.scopeId, b]));
+if (projectDomains && projectCollections?.size !== projectDomains.length) {
+  throw new Error("each selected domain needs a session for initial QMD preflight");
+}
+if (projectDomains && ["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file)))) {
+  throw new Error("project domains require a dedicated Worker without static execution profiles or model transitions");
+}
+const exactBindings = projectBindings ?? peerBindings ?? topicBindings;
 const sessionKey = exactBindings ? exactBindings.map(b => b.runtimeSessionKey).join(",") : required(options, "session-key");
 if (!sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
 const personalBinding = !exactBindings && !sessionKey.startsWith("agent:main:")
@@ -455,7 +488,7 @@ if (personalBinding && !batchCommand) throw new Error("non-main personal activat
 if (sessionKey.includes("*") && sessionKey !== "agent:main:*") {
   throw new Error("the only supported family selector is agent:main:*");
 }
-const scopeId = peerBindings ? `workspace:${workspaceId}:peers` : topicBindings ? `workspace:${workspaceId}:topics` : required(options, "scope-id");
+const scopeId = projectBindings ? `workspace:${workspaceId}:domains` : peerBindings ? `workspace:${workspaceId}:peers` : topicBindings ? `workspace:${workspaceId}:topics` : required(options, "scope-id");
 if (personalBinding && scopeId !== personalBinding.scopeId) throw new Error("personal scope must match the configured direct peer");
 const approvedBy = required(options, "approved-by");
 const approvedAt = required(options, "approved-at");
@@ -471,7 +504,8 @@ const projection: MemoryObservationProjectionV1 = {
   workspaceId,
   enabled: true,
   mode: "shadow",
-  bindings: exactBindings ?? (personalBinding ? [personalBinding] : [{
+  ...(projectDomains && { sessionDomains: projectDomains }),
+  bindings: projectDomains ? [] : exactBindings ?? (personalBinding ? [personalBinding] : [{
     runtimeSessionKey: sessionKey,
     scopeClass: "self",
     scopeId,
@@ -499,8 +533,8 @@ const projection: MemoryObservationProjectionV1 = {
 
 if (batchCommand) {
   const schedulerId = required(options, "scheduler-id");
-  const sourcePolicyDigest = latestSourcePolicyDigest(workspace, peerKeys?.[0] ?? sessionKey);
-  for (const key of peerKeys?.slice(1) ?? []) latestSourcePolicyDigest(workspace, key);
+  const sourceKeys = projectBindings?.map(binding => binding.runtimeSessionKey) ?? peerKeys ?? [sessionKey];
+  const sourcePolicyDigest = latestSourcePolicyDigest(workspace, sourceKeys);
   if (existsSync(projectionPath)) {
     const current = json(projectionPath);
     if (current?.bindings?.length === 1
@@ -522,14 +556,14 @@ if (batchCommand) {
   if (batch.maxAgeSeconds < batch.inactivityGapSeconds) {
     throw new Error("--batch-max-age-seconds cannot be below --batch-inactivity-gap-seconds");
   }
-  projection.schema = peerBindings ? PEER_PROJECTION_SCHEMA : groupNames ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 : topicBindings ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 : sessionKey === "agent:main:*"
+  projection.schema = projectBindings ? PROJECT_SESSIONS_SCHEMA : peerBindings ? PEER_PROJECTION_SCHEMA : groupNames ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 : topicBindings ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 : sessionKey === "agent:main:*"
     ? MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3
     : MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2;
   projection.evaluation = {
     mode: "batch-cron",
     policyDigest: deriveBatchEvaluationPolicyDigest({
       workspaceId,
-      sessionKey,
+      sessionKey: projectDomains ? `domains:${projectDomains.join(",")}` : sessionKey,
       scopeId,
       model: inferenceModel,
       pluginDigest: bundle.digest,
@@ -582,7 +616,8 @@ if (canaryCommand && (qmdCollection || qmdManifestPath)) {
       manifestPath: qmdManifestPath,
       context,
     });
-    if (exactBindings) for (const binding of exactBindings) {
+    const qmdBindings = projectCollections?.values() ?? exactBindings;
+    if (qmdBindings) for (const binding of qmdBindings) {
       resolveCanaryQmdRuntimeBinding({ workspace, runtimeSessionKey: binding.runtimeSessionKey,
         timezone: projection.consumers!.dailyNote.timezone, destinationAt: effectiveAfter,
         resolver: projection.consumers!.dailyNote.qmdBinding as any, context });
@@ -611,6 +646,7 @@ if (command === "plan" || command === "plan-canary" || command === "plan-ownersh
     projectionPath,
     pluginDigest: bundle.digest,
     projection,
+    ...(projectBindings && { exactBindingCount: projectBindings.length }),
     hostBoundary: hostInferenceBoundary(projection),
   }, null, 2));
   process.exit(0);
@@ -641,7 +677,9 @@ if (!hostInferenceBoundary(projection).active) {
 if (existsSync(projectionPath)) {
   const current = json(projectionPath);
   const sameAuthority = current.workspaceId === projection.workspaceId
-    && JSON.stringify(current.bindings) === JSON.stringify(projection.bindings);
+    && (projectDomains || current.schema === PROJECT_SESSIONS_SCHEMA
+      ? current.schema === projection.schema && JSON.stringify(current.sessionDomains) === JSON.stringify(projectDomains)
+      : JSON.stringify(current.bindings) === JSON.stringify(projection.bindings));
   const explicitlyDisabled = current.workspaceId === projection.workspaceId
     && current.enabled === false
     && typeof current.disabledBy === "string"
@@ -689,6 +727,7 @@ if (currentProjection) publishAfterModelTransitionDrain(workspace, currentProjec
 else publish();
 const readBack = json(projectionPath);
 if (JSON.stringify(readBack) !== JSON.stringify(projection)) throw new Error("projection read-back mismatch");
+if (projectDomains) resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest: bundle.digest });
 console.log(JSON.stringify({
   schema: "engram.memory-observation-activation.v1",
   status: batchCommand ? "enabled-batch-canary" : ownershipCommand ? "enabled-ownership" : canaryCommand ? "enabled-canary" : "enabled-shadow",

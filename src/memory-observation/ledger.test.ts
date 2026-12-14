@@ -82,6 +82,21 @@ describe("Memory Observation Layer PR1 identities and admission", () => {
     expect(store.admit(source("b"), now).status).toBe("admitted");
   });
 
+  test("unbinding a session accounts only its former domain and protects sealed batches", () => {
+    const store = ledger(workspace(), { evaluatorEnabled: true, maxQueueAgeMs: 1_000 });
+    const former = { ...source("a").scope, scopeClass: "project" as const, scopeId: "domain:fixture-main:alpha" };
+    const next = { ...former, scopeId: "domain:fixture-main:beta" };
+    const old = store.admit(source("a", { scope: former }), new Date("2026-08-24T18:00:00.100Z"));
+    const now = new Date("2026-08-25T18:00:00.000Z");
+    expect(store.reconcileUnboundSession(former, new Set([old.envelope.traceId]), now)).toBe(0);
+    expect(() => store.admit(source("b", { scope: next }), now)).toThrow("queue age high-water");
+    expect(store.reconcileUnboundSession(former, new Set(), now)).toBe(1);
+    expect(store.listQueue()[0]).toMatchObject({ status: "terminal", attempt: 0, reasonCode: "session_unbound_not_evaluated" });
+    expect(store.readEnvelope(old.envelope.traceId)).toEqual(old.envelope);
+    expect(store.admit(source("b", { scope: next }), now).status).toBe("admitted");
+    expect(store.reconcileUnboundSession(former, new Set(), now)).toBe(0);
+  });
+
   test("pre-activation reconciliation retains sources owned by a sealed batch", () => {
     const store = ledger(workspace(), { evaluatorEnabled: true, evaluationStartedAt: "2026-08-24T18:01:00.000Z" });
     const admitted = store.admit(source(), new Date("2026-08-24T18:00:00.100Z"));

@@ -1,3 +1,4 @@
+import { dailyNoteDirectory } from "../domain-sessions.ts";
 import { groupDomainOf } from "./group-bindings.ts";
 /** Explicit operator repair of ONE applied short user quotation. No inference,
  * arbitrary replacement text, new event capture, KG writes or receipt rewrites. */
@@ -5,7 +6,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, lstatSync, renameSync, linkSync, unlinkSync, openSync, closeSync, fsyncSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { withDailyNoteLock } from "../daily-note-lock.ts";
-import { splitCanonicalSessionKey } from "../session-key.ts";
 import { markWorkspaceQmdDirty } from "../qmd/maintenance-integration.ts";
 import { resolveQmdContext } from "../qmd/context.ts";
 import { validateBatchObservation, type BatchObservationV1 } from "./batch-observation.ts";
@@ -76,8 +76,7 @@ export async function restoreAppliedSourceQuote(o: SourceQuoteCorrectionOptions)
   const operationId = sha256("engram.memory-apply.v1\0daily-note\0" + observation.observationId + "\0" + entryId);
   const receiptPath = join(root, "receipts/by-operation", key(operationId) + ".json");
   const receipt = JSON.parse(text(receiptPath)) as MemoryApplyReceiptV1;
-  const split = splitCanonicalSessionKey(observation.scope.runtimeSessionKey)!;
-  const notePath = join(workspace, "memory", "agent-" + split.agentId, split.sessionKey, receipt.destinationDate + ".md");
+  const notePath = join(dailyNoteDirectory(workspace, observation.scope.runtimeSessionKey, observation.scope.scopeId), receipt.destinationDate + ".md");
   const original = renderDailyNoteEntry(observation, entryId);
   if (receipt.schema !== "engram.memory-apply-receipt.v1" || receipt.consumer !== "daily-note" || receipt.status !== "applied" || !receipt.canonicalMutation
     || hash(receipt.producer) !== hash(DAILY_NOTE_APPLICATOR) || receipt.operationId !== operationId

@@ -15,7 +15,7 @@ type DomainRegistryEntry = {
 
 export type ExactDomainBinding = {
   domainName: string;
-  domainType: "topic-thread" | "meta-domain" | "peer-direct" | "group-direct";
+  domainType: "dev-project" | "topic-thread" | "meta-domain" | "peer-direct" | "group-direct";
   domainDir: string;
   kgEntity: string | null;
 };
@@ -59,6 +59,9 @@ export function resolveExactDomainBinding(options: {
   scope: CanonicalDeliveryScope;
 }): ExactDomainBinding | null {
   if (options.scope.agentId !== options.workspaceId || options.scope.kind === "main") return null;
+  if (options.scope.kind === "domain-session") {
+    return options.scope.projectDomain ?? null;
+  }
   const workspace = realpathSync(options.workspace);
   const registryPath = join(workspace, "memory", "domains", "registry.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));

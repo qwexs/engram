@@ -10,24 +10,28 @@ const roots: string[] = [];
 const repo = resolve(import.meta.dir, "..");
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
 
-function fixture(primaryMask = "*.md", directMask = "*.md") {
+function fixture(primaryMask = "*.md", directMask = "*.md", project = false) {
   const root = mkdtempSync(join(tmpdir(), "daily-handoff-"));
   roots.push(root);
   const workspace = join(root, "workspace"), state = join(root, "state");
-  const session = "telegram-direct-100000001";
-  const dir = join(workspace, "memory/agent-main", session);
+  const session = project ? "agent:main:thread:one" : "telegram-direct-100000001";
+  const dir = project ? join(workspace, "memory/domains/alpha") : join(workspace, "memory/agent-main", session);
   const primary = join(workspace, "memory/agent-main/main");
   const queue = join(workspace, "memory-state/daily-handoff-v1");
   const file = join(workspace, "registry.json");
   const env = { PATH: process.env.PATH, HOME: root, OPENCLAW_STATE_DIR: state,
     XDG_CACHE_HOME: join(root, "cache"), ENGRAM_TZ: "UTC", FAKE_QMD_LOG: join(root, "log") };
-  const collections = ["primary", "exact"];
+  const exact = project ? "domain-alpha" : "exact";
+  const collections = ["primary", exact];
   const put = (path: string, value: unknown) => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
   };
   mkdirSync(dir, { recursive: true });
-  mkdirSync(primary);
+  mkdirSync(primary, { recursive: true });
+  if (project) put(join(workspace, "memory/domains/registry.json"), {
+    domains: { alpha: { type: "dev-project", sessionKeys: [session, "agent:main:thread:two"] } },
+  });
   const fake = join(root, "fixture.ts");
   put(fake, 'if(process.argv[2]==="--max-docs-per-batch")process.argv.splice(2,2);await import(' +
     JSON.stringify(join(repo, "tests/fixtures/fake-qmd.js")) + ');');
@@ -42,7 +46,7 @@ function fixture(primaryMask = "*.md", directMask = "*.md") {
   const context = ctx();
   const registry = { schema: "engram.qmd.global-registry.v1", index: { name: "global" },
     collections: [{ name: "primary", owner: "main", path: primary, mask: primaryMask },
-      { name: "exact", owner: "main", path: dir, mask: directMask }],
+      { name: exact, owner: "main", path: dir, mask: directMask }],
     workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: [...collections] }] };
   put(file, registry);
   const at = "2026-01-01T00:00:00.000Z";
@@ -482,4 +486,18 @@ test("recursive main requires agreement between separate pinned and coordinator 
   f.put(f.file, f.registry);
   expect(f.pass().daily.recovered).toBe(1);
   expect(f.pass().status).toBe("clean");
+});
+
+test("one project collection recovers a pending note without replaying it into a second session", () => {
+  const f = fixture("*.md", "**/*.md", true);
+  expect(f.write("alpha", undefined, f.fault).exitCode).toBe(86);
+  expect(f.pass()).toMatchObject({ status: "ok", daily: { recovered: 1, failures: [] } });
+  expect(f.write().exitCode).toBe(0);
+  expect(f.count()).toBe(1);
+  const second = (id: string) => Bun.spawnSync(f.args(id).map(v =>
+    v === "agent:main:thread:one" ? "agent:main:thread:two" : v), f.options);
+  expect(second("alpha").stderr.toString()).toContain("operation ID conflict");
+  expect(second("beta").exitCode).toBe(0);
+  expect(f.count()).toBe(2);
+  expect(f.dirty().generation).toBe(2);
 });

@@ -1,3 +1,4 @@
+import { isProjectSession, resolveSessionDomain } from "../domain-sessions.ts";
 import { parseAccountDirectKey } from "../session-key.ts";
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
@@ -5,7 +6,7 @@ import { isAbsolute, resolve } from "node:path";
 export const DELIVERY_SOURCE_ORDER = ["oll", "domain", "session", "kg"] as const;
 
 export type DeliverySource = (typeof DELIVERY_SOURCE_ORDER)[number];
-export type DeliveryScopeKind = "main" | "peer-direct" | "group-direct" | "topic-thread";
+export type DeliveryScopeKind = "main" | "peer-direct" | "group-direct" | "topic-thread" | "domain-session";
 export type DeliveryOwnerMode = "legacy" | "shadow" | "canary" | "active";
 export type DeliveryReason =
   | "DELIVERED"
@@ -31,6 +32,7 @@ export type CanonicalDeliveryScope = {
   sessionKey: string;
   agentId: string;
   kind: DeliveryScopeKind;
+  projectDomain?: NonNullable<ReturnType<typeof resolveSessionDomain>>;
   actorId?: string;
   accountId?: string;
   chatId?: string;
@@ -165,12 +167,24 @@ export function parseCanonicalSessionKey(sessionKey: string): CanonicalDeliveryS
   return null;
 }
 
+/** Syntax only. Project session authority is checked against the live registry. */
+export function isDeliveryKey(key: string): boolean {
+  return !!parseCanonicalSessionKey(key) || isProjectSession(key, key.split(":")[1] ?? "");
+}
+
 export function resolveDeliveryScope(identity: DeliveryHookIdentity): CanonicalDeliveryScope | null {
   if (!identity.runId.trim() || !identity.agentId.trim()
     || !isAbsolute(identity.workspaceDir) || !isAbsolute(identity.expectedWorkspaceDir)
     || resolve(identity.workspaceDir) !== resolve(identity.expectedWorkspaceDir)) return null;
   const scope = parseCanonicalSessionKey(identity.sessionKey);
-  if (!scope || scope.agentId !== identity.agentId) return null;
+  if (!scope) {
+    try {
+      const projectDomain = resolveSessionDomain(identity.workspaceDir, identity.agentId, identity.sessionKey);
+      if (projectDomain) return { sessionKey: identity.sessionKey, agentId: identity.agentId, kind: "domain-session", projectDomain };
+    } catch { /* Missing or conflicting project assignments never grant context. */ }
+    return null;
+  }
+  if (scope.agentId !== identity.agentId) return null;
   if (scope.kind !== "main" && identity.channel !== undefined && identity.channel !== "telegram") return null;
   if (scope.kind === "peer-direct") {
     if (scope.accountId !== undefined && identity.accountId !== undefined && scope.accountId !== identity.accountId) return null;
@@ -189,7 +203,7 @@ export function parseDeliveryOwnerPolicy(value: unknown): DeliveryOwnerPolicyV2 
   if (typeof value.policyDigest !== "string" || !SHA256.test(value.policyDigest)) throw new Error("invalid delivery owner policy digest");
   if (!Number.isSafeInteger(value.revision) || (value.revision as number) < 1) throw new Error("invalid delivery owner policy revision");
   if (!(["legacy", "shadow", "canary", "active"] as unknown[]).includes(value.mode)) throw new Error("invalid delivery owner policy mode");
-  if (!Array.isArray(value.canarySessionKeys) || value.canarySessionKeys.some((key) => typeof key !== "string" || !parseCanonicalSessionKey(key))) {
+  if (!Array.isArray(value.canarySessionKeys) || value.canarySessionKeys.some((key) => typeof key !== "string" || !isDeliveryKey(key))) {
     throw new Error("invalid delivery owner policy canary keys");
   }
   if (new Set(value.canarySessionKeys).size !== value.canarySessionKeys.length) throw new Error("duplicate delivery owner policy canary key");

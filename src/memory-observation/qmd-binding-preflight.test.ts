@@ -205,3 +205,33 @@ describe("canary QMD binding preflight", () => {
     })).toThrow("must be exact");
   });
 });
+
+test("two full keys share a single pinned project collection but keep distinct binding digests", () => {
+  const workspace = root();
+  const keys = ["agent:team:thread:one", "agent:team:thread:two"];
+  const path = join(workspace, "memory/domains/alpha");
+  mkdirSync(path, { recursive: true });
+  const registry = join(path, "../registry.json");
+  writeFileSync(registry, JSON.stringify({ domains: { alpha: { type: "dev-project", sessionKeys: keys } } }));
+  const source = input(workspace);
+  const collection = "domain-alpha";
+  const context = { ...source.context, policy: { ownedCollections: [collection], readableCollections: [collection] } };
+  const manifestPath = join(workspace, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ ...source.manifest,
+    collections: [{ name: collection, path, owner: "team", mask: "**/*.md" }],
+    workspaces: [{ id: "team", path: workspace, kind: "technical", parents: [], readableCollections: [collection] }],
+  }));
+  const resolver = defineCanaryQmdRuntimeResolver({ workspace, workspaceId: "team", manifestPath, context });
+  const lookup = (runtimeSessionKey: string) => resolveCanaryQmdRuntimeBinding({
+    workspace, runtimeSessionKey, timezone: "UTC", destinationAt: source.applyAfter, resolver, context,
+  });
+  const [a, b] = keys.map(lookup);
+  expect(a!.collection).toBe(collection);
+  expect(a!.destinationFile).toBe(join(path, "2026-08-28.md"));
+  expect(b!.destinationFile).toBe(a!.destinationFile);
+  expect(a!.bindingDigest).not.toEqual(b!.bindingDigest);
+  expect(() => lookup("agent:team:thread:missing")).toThrow();
+  writeFileSync(registry, JSON.stringify({ domains: { alpha: { type: "dev-project", sessionKeys: [keys[0]] } } }));
+  expect(() => lookup(keys[1]!)).toThrow();
+  expect(lookup(keys[0]!).collection).toBe(collection);
+});

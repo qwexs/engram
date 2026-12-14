@@ -28,6 +28,7 @@ import {
 } from "../src/memory-observation/daily-note-applicator.ts";
 import { MemoryObservationLedger, purgeMemoryObservationLifecycle, sha256, type Digest, type JsonValue, type ObservationScope } from "../src/memory-observation/ledger.ts";
 import {
+  assertProjectWorkspace, PROJECT_SESSIONS_SCHEMA, storedProjection,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4,
@@ -113,7 +114,7 @@ const expectedPluginDigest = await sourcePluginDigest(repository);
 const projection = resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest });
 // Cheap version/anchor checks are retained even when no sources are pending.
 readExecutionProfiles(workspace, projection);
-if (![MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, "engram.memory-observation-rollout.v5", "engram.memory-observation-rollout.v6", PEER_PROJECTION_SCHEMA].includes(projection.schema as any)
+if (![PROJECT_SESSIONS_SCHEMA, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4, "engram.memory-observation-rollout.v5", "engram.memory-observation-rollout.v6", PEER_PROJECTION_SCHEMA].includes(projection.schema as any)
   || projection.mode !== "canary"
   || memoryObservationEvaluationMode(projection) !== "batch-cron"
   || projection.limits.maxInferenceCalls !== 1
@@ -143,15 +144,17 @@ if (memoryBatchIsIdle(workspace, topicWorkspace)) {
   });
   process.exit(execution.exitCode);
 }
-if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA) {
+if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA || projection.schema === PROJECT_SESSIONS_SCHEMA) {
   const get = (path: string) => {
     const result = spawnSync("openclaw", ["config", "get", path], { encoding: "utf8" });
     if (result.status !== 0) throw new Error("topic host route read-back failed");
     return JSON.parse(result.stdout);
   };
-  const host = { agents: { entries: get("agents.entries") }, bindings: get("bindings") };
+  const host = { agents: { entries: get("agents.entries") },
+    bindings: projection.schema === PROJECT_SESSIONS_SCHEMA ? [] : get("bindings") };
   if (topicWorkspace) assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
     workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+  else if (projection.schema === PROJECT_SESSIONS_SCHEMA) assertProjectWorkspace(host.agents.entries, workspace, workspaceId);
   else assertPeerHostRoutes(host, workspace, workspaceId, projection.bindings);
 }
 const contracts = join(repository, "contracts", "memory-observation", "v1");
@@ -269,7 +272,7 @@ function ledgerFor(scope: ObservationScope, current = projection, sourceAuthorit
 }
 
 function qualityRollout(current = projection) {
-  return evaluationQuality(workspace,current,readJson(projectionPath));
+  return evaluationQuality(workspace, storedProjection(current), readJson(projectionPath));
 }
 function readableBatchPolicy(digest:Digest,scope:ObservationScope,current=projection):boolean {
   return readableEvaluationPolicies(workspace,current,scope).includes(digest);
@@ -393,16 +396,29 @@ if (releaseInference) {
     for (const ref of readJson(join(jobsDirectory, name)).bundle.sourceRefs) protectedTraces.add(ref.traceId);
   }
   const preActivationScopes = new Map<string, ObservationScope>();
+  const unboundScopes = new Map<string, ObservationScope>();
   const envelopeDirectory = join(workspace, "memory-state/memory-observation/v1/envelopes");
   if (existsSync(envelopeDirectory)) for (const name of readdirSync(envelopeDirectory).filter(name => name.endsWith(".json"))) {
     const envelope = readJson(join(envelopeDirectory, name));
     const scope = admittedScope(envelope);
-    if (scope && envelope.policyDigest === batch.sourcePolicyDigest
-      && Date.parse(envelope.admittedAt) < Date.parse(projection.inference.evaluateAfter)) {
+    if (envelope.policyDigest !== batch.sourcePolicyDigest) continue;
+    const former = envelope.scope;
+    if (!scope && projection.schema === PROJECT_SESSIONS_SCHEMA && former?.workspaceId === workspaceId
+      && former.scopeClass === "project" && projection.sessionDomains?.some(name => former.scopeId === `domain:${workspaceId}:${name}`)) {
+      const queued = join(envelopeDirectory, "../queues/evaluator", name);
+      if (existsSync(queued) && readJson(queued).status === "queued") unboundScopes.set(JSON.stringify(former), former);
+    }
+    if (scope && Date.parse(envelope.admittedAt) < Date.parse(projection.inference.evaluateAfter)) {
       preActivationScopes.set(JSON.stringify(scope), scope);
     }
   }
   // Admission pins RUNTIME_POLICY, not the full downstream-consumer policy.
+  for (const scope of unboundScopes.values()) {
+    const live = resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest });
+    if (live.schema !== PROJECT_SESSIONS_SCHEMA || live.evaluation?.policyDigest !== projection.evaluation?.policyDigest
+      || memoryObservationBinding(live, scope.runtimeSessionKey)?.scopeId === scope.scopeId) continue;
+    ledgerFor(scope, live, RUNTIME_POLICY).reconcileUnboundSession(scope, protectedTraces);
+  }
   for (const scope of preActivationScopes.values()) ledgerFor(scope, projection, RUNTIME_POLICY).reconcilePreActivationQueue(new Date(), protectedTraces);
 }
 for (let round = 0; releaseInference && round < maxBatchesPerWake; round++) {

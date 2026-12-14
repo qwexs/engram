@@ -105,13 +105,15 @@ function renderCapsule(scope: CanonicalDeliveryScope, selected: Record<string, D
     ...renderSection("Next", selected.next ?? []),
     ...renderSection("Recent Summary", selected.summary ?? []),
     ...renderSection("Recent Decisions", selected.decisions ?? []),
+    ...renderSection("Recent Learnings", selected.learnings ?? []),
     ...renderSection("Recent Events", selected.events ?? []),
   ].join("\n").trim();
 }
 
 function boundedSelection(scope: CanonicalDeliveryScope, candidates: Record<string, DatedRecord[]>): Record<string, DatedRecord[]> {
   const selected: Record<string, DatedRecord[]> = { threads: [], next: [], summary: [], decisions: [], events: [] };
-  for (const key of ["threads", "next", "summary", "decisions", "events"] as const) {
+  if (scope.kind === "domain-session") selected.learnings = [];
+  for (const key of ["threads", "next", "summary", "decisions", "learnings", "events"] as const) {
     for (const candidate of candidates[key] ?? []) {
       const trial = { ...selected, [key]: [...selected[key]!, candidate] };
       if (Buffer.byteLength(renderCapsule(scope, trial), "utf8") <= MAX_SOURCE_BYTES) selected[key]!.push(candidate);
@@ -133,7 +135,10 @@ function dailySnapshots(workspace: string, scope: CanonicalDeliveryScope, now: s
   const segment = normalizeSessionSegment(scope.sessionKey);
   if (!segment) throw new SessionSourceError("SOURCE_INVALID", "canonical session key has no safe note segment");
   const root = realpathSync(resolve(workspace));
-  const candidate = resolve(join(root, "memory", `agent-${scope.agentId}`, segment));
+  const candidate = scope.kind === "domain-session"
+    ? scope.projectDomain?.domainDir
+    : resolve(join(root, "memory", `agent-${scope.agentId}`, segment));
+  if (!candidate) return null;
   if (!existsSync(candidate)) return null;
   const directory = realpathSync(candidate);
   if (!inside(root, directory)) throw new SessionSourceError("SOURCE_INVALID", "session note directory escapes workspace");
@@ -164,10 +169,11 @@ export function resolveSessionContextSource(options: {
       threads: latestRecords(notes, "Active Threads", 2, state),
       next: latestRecords(notes, "Next", 2, state),
       summary: [] as DatedRecord[],
+      learnings: options.scope.kind === "domain-session" ? recentRecords(notes, "Learnings", 3, state) : [],
       decisions: recentRecords(notes, "Decisions", 3, state),
       events: recentRecords(notes, "Events", 5, state),
     };
-    if (![...candidates.threads, ...candidates.next, ...candidates.decisions, ...candidates.events].length) {
+    if (![...candidates.threads, ...candidates.next, ...candidates.decisions, ...candidates.learnings, ...candidates.events].length) {
       candidates.summary = latestRecords(notes, "Summary", 1, state);
     }
     const selected = boundedSelection(options.scope, candidates);

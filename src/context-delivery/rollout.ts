@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  parseCanonicalSessionKey,
+  isDeliveryKey,
   sealDeliveryOwnerPolicy,
   type DeliveryOwnerMode,
   type DeliveryOwnerPolicyV2,
@@ -24,7 +24,7 @@ export function planDeliveryPolicyTransition(options: {
   canarySessionKeys?: string[];
 }): PolicyTransition {
   const keys = [...new Set(options.canarySessionKeys ?? [])].sort();
-  if (keys.some((key) => !parseCanonicalSessionKey(key))) throw new Error("canary contains a non-canonical session key");
+  if (keys.some((key) => !isDeliveryKey(key))) throw new Error("canary contains a non-canonical session key");
   if (options.mode === "canary" && keys.length === 0) throw new Error("canary mode requires at least one exact session key");
   if (options.mode !== "canary" && keys.length > 0) throw new Error("only canary mode may carry selected session keys");
   const allowed: Record<DeliveryOwnerMode, DeliveryOwnerMode[]> = {

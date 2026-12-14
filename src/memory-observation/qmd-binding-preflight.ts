@@ -1,3 +1,4 @@
+import { resolveSessionDomain } from "../domain-sessions.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -110,14 +111,16 @@ function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.
   if (!matchingWorkspace) fail("wrong owner/workspace");
   if (realpathSync(matchingWorkspace.path) !== realpathSync(workspace)) fail("wrong owner/workspace");
   if (!input.context.policy.ownedCollections.includes(collection) || !matchingWorkspace.readableCollections.includes(collection)) fail("collection not readable/owned");
-  if (entry.mask !== mask) fail("wrong mask");
   if (!existsSync(entry.path) || isSymlink(entry.path)) fail("symlink root escape");
   const split = splitCanonicalSessionKey(nonEmpty(input.runtimeSessionKey, "runtimeSessionKey"));
   if (!split) fail("invalid runtimeSessionKey");
   if (split.agentId !== matchingWorkspace.id) fail("wrong owner/workspace");
   const canonicalRoot = realpathSync(entry.path);
-  const expectedRoot = join(workspace, "memory", `agent-${split.agentId}`, split.sessionKey);
+  const domain = resolveSessionDomain(workspace, split.agentId, input.runtimeSessionKey);
+  const expectedRoot = domain?.domainDir ?? join(workspace, "memory", `agent-${split.agentId}`, split.sessionKey);
   if (canonicalRoot !== realpathSync(expectedRoot)) fail("wrong root");
+  if (domain && collection !== `domain-${domain.domainName}`) fail("wrong domain collection");
+  if (entry.mask !== (domain ? "**/*.md" : mask)) fail("wrong mask");
   const date = dateInTimezone(input.applyAfter, input.timezone);
   const destinationDir = canonicalRoot;
   const destinationFile = join(destinationDir, `${date}.md`);
@@ -187,11 +190,12 @@ export function resolveCanaryQmdRuntimeBinding(input: {
   if (!split) fail("invalid runtimeSessionKey");
   const { manifest, workspaceRegistryDigest } = readPinnedManifest(workspace, split.agentId, input.resolver);
   const registry = normalizeManifest(manifest);
-  const expectedRoot = join(workspace, "memory", `agent-${split.agentId}`, split.sessionKey);
+  const domain = resolveSessionDomain(workspace, split.agentId, input.runtimeSessionKey);
+  const expectedRoot = domain?.domainDir ?? join(workspace, "memory", `agent-${split.agentId}`, split.sessionKey);
   if (!existsSync(expectedRoot) || isSymlink(expectedRoot)) fail("exact session root is unavailable");
   const canonicalRoot = realpathSync(expectedRoot);
   const candidates = registry.collections.filter((entry) => entry.owner === split.agentId
-    && entry.mask === "*.md"
+    && entry.mask === (domain ? "**/*.md" : "*.md")
     && existsSync(entry.path)
     && !isSymlink(entry.path)
     && realpathSync(entry.path) === canonicalRoot);

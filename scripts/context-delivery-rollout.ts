@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
+import { resolveSessionDomain } from "../src/domain-sessions.ts";
 import { allowsPromptModification, parseCanonicalSessionKey } from "../src/context-delivery/contracts.ts";
 import {
   planDeliveryPolicyTransition,
@@ -174,7 +175,11 @@ if (command === "plan" || command === "status") {
 } else if (command === "canary") {
   assertPluginReady(inspectPlugin(), bundle.digest);
   const sessions = values.session ?? [];
-  if (!sessions.length || sessions.some((key) => !parseCanonicalSessionKey(key))) throw new Error("canary requires canonical --session values");
+  const projectKeys = sessions.filter(key => !parseCanonicalSessionKey(key));
+  const agentId = projectKeys.length && JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8")).workspace?.id;
+  if (!sessions.length || projectKeys.some(key => !agentId || !resolveSessionDomain(workspace, agentId, key))) {
+    throw new Error("canary requires canonical --session values");
+  }
   console.log(JSON.stringify(transition("canary", sessions), null, 2));
 } else if (command === "active") {
   assertAcknowledged("ack-canary-e2e");

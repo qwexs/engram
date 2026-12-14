@@ -6,7 +6,7 @@ import { sha256 } from "./ledger.ts";
 import { createExecutionProfile, defaultProfilePolicy, jobProfilePolicy, profileStatePath, readExecutionProfiles, authorizeProfileOperation, sealProfiles } from "./execution-profiles.ts";
 import {planCodeOnlyPluginRebind,applyCodeOnlyPluginRebind,type CodeOnlyRebindFault} from './code-only-plugin-rebind.ts';
 import { planProfileSwitch, applyProfileSwitch as applyProfileSwitchWithClock, setProfileLifecycle, type ModelQualification } from "./execution-profile-control.ts";
-import type { MemoryObservationProjectionV1 } from "./projection.ts";
+import { PROJECT_SESSIONS_SCHEMA, resolveMemoryObservationProjection, type MemoryObservationProjectionV1 } from "./projection.ts";
 const roots:string[]=[];afterEach(()=>roots.splice(0).forEach(p=>rmSync(p,{recursive:true,force:true})));
 const at="2026-11-03T17:00:00.000Z",scope={workspaceId:"alpha",runtimeSessionKey:"agent:alpha:telegram:direct:123",scopeClass:"self" as const,scopeId:"telegram:123"};
 // Qualifications are deliberately short-lived. Ordinary fixture operations
@@ -42,6 +42,28 @@ function codeRelease(f:ReturnType<typeof fixture>,oldBytes='plugin',newBytes='pl
  const apply=(fault?:CodeOnlyRebindFault)=>{writeFileSync(installedPluginPath,newBytes);return applyCodeOnlyPluginRebind({plan,sourcePluginDigest:toPluginDigest,journalRoot:join(f.workspace,'code-release'),workersPaused:true,maintenanceBarrierId:'capture-and-worker-paused',now:new Date(at),fault});};
  return{plan,apply};
 }
+test("domain membership stays live across code updates and rejects static execution profiles", () => {
+  const f = fixture();
+  const keys = ["agent:alpha:thread:a"];
+  const register = () => f.put("memory/domains/registry.json", { domains: { project: { type: "dev-project", sessionKeys: keys } } });
+  mkdirSync(join(f.workspace, "memory/domains/project"), { recursive: true });
+  register();
+  f.projection.consumers!.dailyNote.qmdBinding = {
+    resolver: "exact-session-registry", manifestPath: "/workspace/ops/qmd.json", workspaceRegistryDigest: sha256("registry"),
+  };
+  f.put("memory-state/memory-observation/projection.json", {
+    ...f.projection, schema: PROJECT_SESSIONS_SCHEMA, sessionDomains: ["project"], bindings: [],
+  });
+  expect(() => planProfileSwitch(f.options())).toThrow("PROFILE_REQUIRES_STATIC_BINDINGS");
+  const release = codeRelease(f);
+  keys.push("agent:alpha:thread:b");
+  register();
+  release.apply();
+  const current = resolveMemoryObservationProjection(f.options());
+  expect(current.pluginDigest).toBe(sha256("plugin-v2"));
+  expect(current.bindings.map(b => b.runtimeSessionKey)).toEqual(keys);
+});
+
 test('code release preserves immutable base/contextual profiles, saved job refs and later model switches',()=>{
  const f=fixture(),switchPlan=planProfileSwitch(f.options());applyProfileSwitch(switchPlan,boundary,join(f.workspace,'ops'));
  const before=readExecutionProfiles(f.workspace,f.projection)!;

@@ -5,7 +5,7 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,openSync,clos
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {sha256,type Digest,type JsonValue} from './ledger.ts';
 import {acquireProcessLease} from './process-lease.ts';
-import {resolveMemoryObservationProjection,type MemoryObservationProjectionV1} from './projection.ts';
+import {storedProjection,resolveMemoryObservationProjection,type MemoryObservationProjectionV1} from './projection.ts';
 import {readModelTransition} from './model-transition.ts';
 import {readQualityRollout,rebindQualityRollout} from './quality-rollout.ts';
 import {readExecutionProfiles,rebindExecutionProfilesForPlugin,profileStatePath,type Snapshot} from './execution-profiles.ts';
@@ -92,7 +92,7 @@ export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAtt
    ||options.configuredWorkspaces.find(c=>c.workspaceId===w.workspaceId)?.workspace!==w.workspace)failure('CODE_REBIND_WORKSPACE_MISMATCH');
   const state=join(w.workspace,'memory-state/memory-observation'),projectionPath=join(state,'projection.json');
   if(realpathSync(state)!==state)failure('CODE_REBIND_WORKSPACE_MISMATCH');
-  const before=resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:a.fromPluginDigest});
+  const before=storedProjection(resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:a.fromPluginDigest}));
   if(before.mode!=='canary'||before.evaluation?.mode!=='batch-cron'||before.captureOwnership?.owner!=='observer')failure('CODE_REBIND_WORKSPACE_NOT_ACTIVE');
   if(a.allowedChangedSurfaces[0]==='opt-in-telegram-peer-bindings'&&before.schema==='engram.memory-observation-rollout.v7')failure('CODE_REBIND_PEER_BINDINGS_ALREADY_ACTIVE');
   const after={...before,pluginDigest:a.toPluginDigest};
@@ -188,7 +188,7 @@ function immutable(path:string,value:unknown){const raw=serialize(value);mkdirSy
 function currentDigest(a:Artifact){return existsSync(a.path)?fileDigest(a.path):null;}
 function verifyFinal(plan:CodeOnlyRebindPlan){
  for(const w of plan.workspaces){
-  const p=resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:plan.attestation.toPluginDigest});
+  const p=storedProjection(resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:plan.attestation.toPluginDigest}));
   if(hash(p)!==w.projectionAfterDigest)failure('CODE_REBIND_READBACK_FAILED');
   if(plan.artifacts.find(a=>a.workspaceId===w.workspaceId&&a.kind==='quality')!.after!==null)readQualityRollout(w.workspace,identity(p));
   if(w.transitionStatus==='valid-retargeted')readModelTransition(w.workspace,p);

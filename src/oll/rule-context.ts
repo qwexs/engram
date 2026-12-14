@@ -23,6 +23,7 @@ const SCOPE_ORDER: Record<ScopeLevel, number> = {
 export type RuleContextSessionKindV1 =
   | "main"
   | "peer-direct"
+  | "domain-session"
   | "group-direct"
   | "topic-thread";
 

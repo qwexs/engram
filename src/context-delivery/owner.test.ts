@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sealDeliveryOwnerPolicy } from "./contracts.ts";
@@ -143,4 +143,51 @@ describe("context delivery owner", () => {
     expect(owner.prepare({}, { ...context(env.workspace), trigger: undefined }).receipt?.reason).toBe("OBSERVED_WOULD_DELIVER");
     expect(owner.prepare({}, { ...context(env.workspace), trigger: undefined, sessionKey: "agent:main:cron:1" })).toEqual({ context: null, receipt: null });
   });
+});
+
+test("project sessions share domain memory, keep exact receipt identities and never fall back to another domain", () => {
+  const { workspace, stateRoot } = fixture();
+  const agentId = "team";
+  write(join(workspace, "engram.json"), { agent: "agent-team", workspace: { id: agentId } });
+  const a = "agent:team:thread:one", b = "agent:team:thread:two", c = "agent:team:thread-one";
+  const run = (script: string, ...args: string[]) => {
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../../scripts", script), "--workspace", workspace, ...args],
+      { cwd: workspace, env: { PATH: process.env.PATH, HOME: stateRoot, ENGRAM_QMD: "/bin/false" } });
+    if (result.exitCode) throw Error(result.stderr.toString());
+  };
+  run("add-domain.js", "--domain", "alpha", "--session-key", a, "--session-key", b);
+  run("add-domain.js", "--domain", "beta", "--session-key", c);
+  expect(() => run("add-domain.js", "--domain", "duplicate", "--session-key", a)).toThrow("already bound");
+  const save = (key: string, text: string) => run("daily-note-append.js", "--session", key, "--section", "learnings", "--text", text);
+  expect(() => run("daily-note-append.js", "--session", a, "--agent-id", "other",
+    "--section", "events", "--text", "wrong project")).toThrow("Invalid daily owner");
+  save(a, "violet-marker");
+  save(c, "other-marker");
+  const owner = new ContextDeliveryOwner({ stateRoot, resolveAgentWorkspaceDir: () => workspace });
+  const read = (key: string) => owner.prepare({}, { agentId, sessionKey: key, workspaceDir: workspace,
+    trigger: "user", channel: "openclaw", runId: "probe", contextTokenBudget: 32000 });
+  expect(read(a).context).toBeNull();
+  const { policyDigest, ...base } = policy("shadow");
+  write(join(workspace, DELIVERY_OWNER_POLICY_RELATIVE_PATH), sealDeliveryOwnerPolicy({ ...base, mode: "canary", canarySessionKeys: [a, b] }));
+  expect(read(b).context).toContain("violet-marker");
+  expect(read(c).context).toBeNull();
+  write(join(workspace, DELIVERY_OWNER_POLICY_RELATIVE_PATH), sealDeliveryOwnerPolicy({ ...base, mode: "active", canarySessionKeys: [] }));
+  expect(read(b).context).toContain("Domain: alpha");
+  expect(read(b).context).toContain("violet-marker");
+  expect(read(b).context).not.toContain("other-marker");
+  expect(read(a).receipt?.scopeDigest).not.toEqual(read(b).receipt?.scopeDigest);
+  expect(read(c).context).toContain("other-marker");
+  expect(read(c).context).not.toContain("violet-marker");
+  const workflow = join(workspace, "memory/domains/alpha/workflow.md");
+  rmSync(workflow);
+  write(join(workspace, "memory/domains/beta/workflow.md"), "private-workflow");
+  symlinkSync("../beta/workflow.md", workflow);
+  expect(read(b).context).not.toContain("private-workflow");
+  expect(read("agent:team:thread:missing").context).toBeNull();
+  expect(read("agent:else:thread:one").context).toBeNull();
+  for (const invalid of [{ archived: true }, { enabled: false }, { pending: true }, { sessionKeys: [a, a] }]) {
+    write(join(workspace, "memory/domains/registry.json"), { domains: { alpha: { type: "dev-project", sessionKeys: [a], ...invalid } } });
+    expect(read(a).context).toBeNull();
+    expect(() => save(a, "blocked")).toThrow();
+  }
 });

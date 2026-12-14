@@ -1,5 +1,6 @@
 /** Read-only exact source closure verification. Missing/unsupported proof leaves
  * administrative debt open; no queue reason or process exit can close it. */
+import { dailyNoteDirectory } from "../domain-sessions.ts";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -67,7 +68,7 @@ function verifiedDaily(workspace: string,root: string,o: ReadableBatchObservatio
   const alias=json(workspace,join(root,'receipts/by-entry',key(entry)+'.json'));
   const split=splitCanonicalSessionKey(o.scope.runtimeSessionKey);
   requireProof(split && /^\d{4}-\d{2}-\d{2}$/.test(r.destinationDate),'invalid_note_destination');
-  const notePath=join(workspace,'memory','agent-'+split.agentId,split.sessionKey,r.destinationDate+'.md');
+  const notePath=join(dailyNoteDirectory(workspace, o.scope.runtimeSessionKey, o.scope.scopeId),r.destinationDate+'.md');
   const marker=`<!-- engram-entry:${entry} -->`,rendered=renderDailyNoteEntry(o,entry);
   requireProof(equal(r,alias)&&r.schema==='engram.memory-apply-receipt.v1'&&r.consumer==='daily-note'&&r.status==='applied'&&r.canonicalMutation===true
     &&equal(r.producer,DAILY_NOTE_APPLICATOR)&&r.operationId===operation&&r.destinationEntryId===entry&&r.receiptId===sha256(`engram.memory-apply-receipt.v1\0${operation}`)

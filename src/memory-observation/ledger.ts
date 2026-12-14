@@ -574,7 +574,7 @@ export function purgeMemoryObservationLifecycle(workspace: string, now = new Dat
         if (readdirSync(directory).length === 0) { rmSync(directory, { recursive: false, force: true }); flushDirectory(tracesDir); }
       } catch { /* retain unexpected entries */ }
     }
-    for (const kind of ["by-operation", "by-entry", "admission-gap", "pre-activation"] as const) {
+    for (const kind of ["by-operation", "by-entry", "admission-gap", "pre-activation", "session-unbound"] as const) {
       const directory = join(root, "receipts", kind);
       if (!existsSync(directory)) continue;
       let changed = false;
@@ -582,7 +582,7 @@ export function purgeMemoryObservationLifecycle(workspace: string, now = new Dat
         const path = join(directory, name);
         const record = lifecycleJson(path);
         const terminalAt = kind === "admission-gap" ? record?.terminalAt
-          : kind === "pre-activation" ? record?.recordedAt : record?.completedAt;
+          : kind === "pre-activation" || kind === "session-unbound" ? record?.recordedAt : record?.completedAt;
         const retainedByIndexChain = kind !== "admission-gap"
           && typeof record?.receiptId === "string"
           && liveIndexHandoffForReceipt(record.receiptId);
@@ -736,7 +736,14 @@ export class MemoryObservationLedger {
    * tails independently, without claiming them or touching sealed batches. */
   reconcilePreActivationQueue(now = new Date(), protectedTraceIds: ReadonlySet<Digest> = new Set()): number {
     if (!this.evaluatorEnabled) return 0;
-    return this.withStateLock(() => this.disposePreActivationQueue(now, protectedTraceIds));
+    return this.withStateLock(() => this.disposeExcludedQueue(now, protectedTraceIds));
+  }
+
+  // Same immutable disposition as pre-activation tails, scoped to the former
+  // binding. A reassigned session may already have work in its new domain.
+  reconcileUnboundSession(scope: ObservationScope, protectedTraceIds: ReadonlySet<Digest>, now = new Date()): number {
+    if (!this.evaluatorEnabled || scope.scopeClass !== "project") return 0;
+    return this.withStateLock(() => this.disposeExcludedQueue(now, protectedTraceIds, scope));
   }
 
   acquireWorkerLease(queueClass: "evaluator", ownerToken: string, ttlMs: number, now = new Date()): boolean {
@@ -778,7 +785,7 @@ export class MemoryObservationLedger {
     return this.withStateLock(() => {
       this.assertWorkerLease("evaluator", ownerToken, now);
       this.recoverStaleClaims(now);
-      this.disposePreActivationQueue(now);
+      this.disposeExcludedQueue(now);
       const selected = this.listQueue().filter((record) => record.status === "queued" && Date.parse(record.nextAttemptAt) <= now.getTime())
         .sort((left, right) => left.nextAttemptAt.localeCompare(right.nextAttemptAt) || left.createdAt.localeCompare(right.createdAt) || left.traceId.localeCompare(right.traceId))[0];
       if (!selected) return null;
@@ -1207,29 +1214,31 @@ export class MemoryObservationLedger {
     }
   }
 
-  private disposePreActivationQueue(now: Date, protectedTraceIds: ReadonlySet<Digest> = new Set()): number {
+  private disposeExcludedQueue(now: Date, protectedTraceIds: ReadonlySet<Digest> = new Set(), unbound?: ObservationScope): number {
     if (this.evaluationStartedAt === null) return 0;
+    const kind = unbound ? "session-unbound" : "pre-activation";
     let disposed = 0;
     for (const current of this.listQueue()) {
-      if (current.status !== "queued" || Date.parse(current.createdAt) >= this.evaluationStartedAt) continue;
+      if (current.status !== "queued" || (!unbound && Date.parse(current.createdAt) >= this.evaluationStartedAt)) continue;
       const envelope = this.requireEnvelope(current.traceId);
       if (envelope.scope.workspaceId !== this.workspaceId || !this.exactSessionKeys.has(envelope.scope.runtimeSessionKey)
         || envelope.policyDigest !== this.policyDigest || protectedTraceIds.has(current.traceId) || this.readEvaluationResult(current.traceId)) continue;
-      const receiptPath = join(this.root, "receipts", "pre-activation", `${digestKey(current.traceId)}.json`);
-      const base = { schema: "engram.memory-pre-activation-disposition.v1", traceId: current.traceId,
+      if (unbound && !jsonEqual(envelope.scope, unbound)) continue;
+      const receiptPath = join(this.root, "receipts", kind, `${digestKey(current.traceId)}.json`);
+      const base = { schema: `engram.memory-${kind}-disposition.v1`, traceId: current.traceId,
         scope: envelope.scope, envelopeDigest: sha256(envelope as unknown as JsonValue), queueDigest: sha256(current as unknown as JsonValue),
         evaluateAfter: new Date(this.evaluationStartedAt).toISOString(),
-        reasonCode: "pre_activation_not_evaluated", recordedAt: now.toISOString() };
+        reasonCode: unbound ? "session_unbound_not_evaluated" : "pre_activation_not_evaluated", recordedAt: now.toISOString() };
       let receipt = { ...base, receiptId: sha256(base as unknown as JsonValue) };
       if (existsSync(receiptPath)) {
         receipt = readJson<typeof receipt>(receiptPath);
         const { receiptId, ...saved } = receipt;
         if (receiptId !== sha256(saved as unknown as JsonValue)
           || !jsonEqual({ ...saved, recordedAt: base.recordedAt }, base)) {
-          throw new ObservationLedgerError("CONTENT_CONFLICT", "pre-activation disposition changed");
+          throw new ObservationLedgerError("CONTENT_CONFLICT", `${kind} disposition changed`);
         }
       } else if (!writeImmutable(receiptPath, receipt as unknown as JsonValue)) {
-        throw new ObservationLedgerError("CONTENT_CONFLICT", "pre-activation disposition already exists");
+        throw new ObservationLedgerError("CONTENT_CONFLICT", `${kind} disposition already exists`);
       }
       writeAtomic(this.queuePath(current.traceId), {
         ...current,
@@ -1238,7 +1247,7 @@ export class MemoryObservationLedger {
         claimedAt: null,
         claimToken: null,
         terminalAt: receipt.recordedAt,
-        reasonCode: "pre_activation_not_evaluated",
+        reasonCode: receipt.reasonCode,
       });
       disposed++;
     }

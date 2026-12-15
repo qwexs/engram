@@ -598,14 +598,45 @@ describe("project session domain provisioning", () => {
     expect(bindings.every(b => b.scopeId === "domain:team:alpha")).toBe(true);
   });
 
-  test("an assigned shared sender cannot become a personal profile", async () => {
-    expect(runAddDomain(args, qmd()).exitCode).toBe(0);
+  const route = ["--session-sender", "space", "--session-ref", "a".repeat(32)];
+
+  test("a shared sender prepares independent project domains before either first session", () => {
+    const config = readFileSync(join(workspace, "engram.json"), "utf8");
+    expect(runAddDomain([...args, ...route], qmd()).exitCode).toBe(0);
+    const beta = ["--domain", "beta", "--session-domain"];
+    const first = readRegistry();
+    expect(runAddDomain([...beta, "--gateway-profile", "space"], qmd()).exitCode).not.toBe(0);
+    expect(runAddDomain([...beta, ...route], qmd()).exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(first);
+    expect(runAddDomain([...beta, ...route.slice(0, -1), "b".repeat(32)], qmd()).exitCode).toBe(0);
+    const index = projectSessionIndex(workspace, "team", ["alpha", "beta"]);
+    expect(index.bindings).toEqual([]);
+    expect([...index.profiles.values()]).toEqual(["a", "b"].map(c => ({
+      id: "space", keys: [], routeRef: c.repeat(32),
+    })));
+    expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared"]);
+    expect(readFileSync(join(workspace, "engram.json"), "utf8")).toBe(config);
+    const calls = readFileSync(qmd().FAKE_QMD_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(call => call[call.indexOf("--name") + 1])).toEqual(["domain-alpha", "domain-beta"]);
+  });
+
+  test("rejects incomplete or conflicting routes before creating collections", async () => {
     const registry = readRegistry();
-    registry.domains.alpha.sessionRoute = { sender: "space", ref: "a".repeat(32) };
+    registry.domains.old = { type: "dev-project", enabled: false, sessionRoute: { sender: "past", ref: "d".repeat(32) } };
+    registry.domains.single = { type: "dev-project", gatewayProfileId: "alice" };
     await Bun.write(registryPath(), JSON.stringify(registry));
-    const result = runAddDomain(["--domain", "beta", "--session-domain", "--gateway-profile", "space"], qmd());
-    expect(result.exitCode).not.toBe(0);
+    for (const extra of [
+      route.slice(0, 2), route.slice(2), [...route, "--gateway-profile", "bob"],
+      [...route, "--session-ref", "b".repeat(32)], [...route, "--session-sender", "other"],
+      ["--session-sender", "gateway-owner", ...route.slice(2)],
+      ["--session-sender", "alice", ...route.slice(2)],
+      [...route.slice(0, -1), "d".repeat(32)], [...route.slice(0, -1), "A".repeat(32)],
+    ]) expect(runAddDomain([...args, ...extra], qmd()).exitCode).not.toBe(0);
+    expect(runAddDomain(["--domain", "alpha", ...route], qmd()).exitCode).not.toBe(0);
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify({ agent: "agent-main", workspace: { id: "main" } }));
+    expect(runAddDomain([...args, ...route], qmd()).exitCode).not.toBe(0);
     expect(readRegistry()).toEqual(registry);
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
   });
 
   test("opts in one personal profile per prepared domain, without guessing keys", () => {

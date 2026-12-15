@@ -129,6 +129,43 @@ export function preflightProfileCollection(input: {
     fail("wrong personal domain collection");
 }
 
+// A new snapshot may extend this workspace's pinned QMD slice by just one collection.
+// A pre-provisioned collection can already be present in the current snapshot.
+export function preflightDomainAddition(input: {
+  workspace: string; workspaceId: string; domainName: string; names: string[]; previous: MemoryObservationQmdResolverV1;
+  resolver: MemoryObservationQmdResolverV1; context: QmdContextLike;
+}) {
+  const { workspace, workspaceId, domainName, previous, resolver } = input;
+  readPinnedManifest(workspace, workspaceId, previous);
+  const { manifest } = readPinnedManifest(workspace, workspaceId, resolver);
+  const registry = "registry" in manifest ? manifest.registry : manifest;
+  // The plan also validates session routes and directories via projectSessionIndex.
+  // Read the manifest once, even when the workspace has many session keys.
+  const root = join(realpathSync(workspace), "memory", "domains");
+  const collections = new Map(registry.collections.map(c => [c.name, c]));
+  const owned = new Set(input.context.policy.ownedCollections);
+  const readable = new Set(input.context.policy.readableCollections);
+  for (const slug of input.names) {
+    const key = `domain-${slug}`, entry = collections.get(key);
+    if (!owned.has(key) || !readable.has(key)) fail("unowned or unreadable collection");
+    if (!entry || entry.owner !== workspaceId || entry.mask !== "**/*.md" || isSymlink(entry.path)
+      || realpathSync(entry.path) !== join(root, slug)) fail("wrong personal domain collection");
+  }
+  const name = `domain-${domainName}`;
+  if (registry.workspaces.some(w => w.id !== workspaceId && w.readableCollections.includes(name)))
+    fail("shared profile collection is readable outside its workspace");
+  if (previous.workspaceRegistryDigest === resolver.workspaceRegistryDigest) return;
+  const prior = {
+    ...registry,
+    collections: registry.collections.filter(c => c.name !== name),
+    workspaces: registry.workspaces.map(w => w.id !== workspaceId ? w : {
+      ...w, readableCollections: w.readableCollections.filter(c => c !== name),
+    }),
+  };
+  if (registrySliceDigest(prior, workspaceId) !== previous.workspaceRegistryDigest)
+    fail("QMD snapshot changes existing workspace assignments");
+}
+
 function preflightBinding(input: QmdBindingPreflightInput, mask: "*.md" | "**/*.md"): QmdBindingPreflightResult {
   const { workspace, entry, matchingWorkspace, collection } = checkCollection(input);
   const split = splitCanonicalSessionKey(nonEmpty(input.runtimeSessionKey, "runtimeSessionKey"));

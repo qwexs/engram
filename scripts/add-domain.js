@@ -20,6 +20,8 @@ const { values: args } = parseArgs({
     'domain': { type: 'string' },
     'gateway-profile': { type: 'string' },
     'session-domain': { type: 'boolean', default: false },
+    'session-sender': { type: 'string', multiple: true },
+    'session-ref': { type: 'string', multiple: true },
     'session-key': { type: 'string', multiple: true },
     'workspace': { type: 'string' },
     'description': { type: 'string', default: '' },
@@ -56,6 +58,8 @@ Options:
   --workspace <absolute>     Целевой workspace; по умолчанию текущий каталог.
   --session-domain           Подготовить dev-project с одной коллекцией до первой сессии.
   --gateway-profile <id>     Для --session-domain принимать новые сессии личного профиля OpenClaw.
+  --session-sender <id>      Для --session-domain с общим профилем OpenClaw. Требует --session-ref.
+  --session-ref <hex>        Уникальная метка домена, 16 случайных байтов в нижнем hex.
   --session-key <key>        Полный ключ сессии dev-project. Можно повторять.
   --description <text>       Описание домена
   --type <type>              Тип домена:
@@ -151,6 +155,16 @@ const sessionKeys = args['session-key'];
 const gatewayProfileId = args['gateway-profile'];
 const prepareSessionDomain = args['session-domain'];
 const sessionDomain = prepareSessionDomain || Boolean(sessionKeys);
+const senders = args['session-sender'];
+const refs = args['session-ref'];
+let sessionRoute;
+if (senders || refs) {
+  if (!prepareSessionDomain || gatewayProfileId !== undefined || senders?.length !== 1 || refs?.length !== 1
+    || !validGatewayProfile(senders[0]) || typeof refs[0] !== 'string' || !/^[a-f0-9]{32}$/.test(refs[0])) {
+    throw new Error("--session-domain requires one --session-sender and --session-ref pair without --gateway-profile for shared routing");
+  }
+  sessionRoute = { sender: senders[0], ref: refs[0] };
+}
 if (gatewayProfileId !== undefined && (!prepareSessionDomain || !validGatewayProfile(gatewayProfileId))) {
   throw new Error("--gateway-profile requires a valid personal profile and --session-domain");
 }
@@ -493,6 +507,14 @@ const engramConfig = readEngramConfig();
 // "agent-" перед {{AGENT_ID}} только для собственного daily-note пути.
 const agentIdRaw = engramConfig.agent || engramConfig.agentId || process.env.ENGRAM_AGENT_ID || 'agent-main';
 const agentId = agentIdRaw.replace(/^agent-/, '');
+if (sessionRoute) {
+  const id = engramConfig.workspace?.id;
+  if (!id || id === 'main' || id !== agentId
+    || Object.values(registry.domains).some(entry =>
+      entry?.gatewayProfileId === sessionRoute.sender || entry?.sessionRoute?.ref === sessionRoute.ref)) {
+    throw new Error("expected a dedicated project agent, shared sender and unused session reference");
+  }
+}
 if (gatewayProfileId !== undefined) {
   const id = engramConfig.workspace?.id;
   if (!id || id === 'main'
@@ -661,6 +683,7 @@ registry.domains[domain] = {
   type: domainType,
   ...(sessionKeys ? { sessionKeys } : {}),
   ...(gatewayProfileId ? { gatewayProfileId } : {}),
+  ...(sessionRoute ? { sessionRoute } : {}),
   cadenceDays: typeDefaults.cadenceDays,
   staleAfterDays: typeDefaults.staleAfterDays,
   ...(typeDefaults.cadenceAdaptive != null ? { cadenceAdaptive: typeDefaults.cadenceAdaptive, cadenceAdaptiveWindowDays: typeDefaults.cadenceAdaptiveWindowDays } : {}),
@@ -792,7 +815,9 @@ console.log(`
    QMD:          ${prepareSessionDomain ? domainCollection.name : topicRuntime ? topicRuntime.collections.join(', ') : 'scaffold only; verify exact collections and readable policy before search'}
 
 Использование:
-${gatewayProfileId ? `  После первого сообщения проверь sessionKeys и Worker по references/domain-sessions.md.`
+${sessionRoute ? `  Проверь права QMD, манифест и список доменов Worker до первого сообщения.
+  После первого сообщения проверь автоматическую привязку по references/domain-sessions.md.`
+  : gatewayProfileId ? `  После первого сообщения проверь sessionKeys и Worker по references/domain-sessions.md.`
   : prepareSessionDomain ? `  Сессий пока нет. Проверь права поиска в коллекции.
   После первого чата добавь полный ключ в sessionKeys и проверь Worker по references/domain-sessions.md.`
   : sessionKeys ? `  Сессий: ${sessionKeys.length}. Общая коллекция: domain-${domain}.

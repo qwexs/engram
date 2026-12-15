@@ -18,26 +18,32 @@ test("stdin transport uses public SDK exports and preserves large input and mode
       import { createHash } from 'node:crypto';
       export async function callGatewayFromCli(method, opts, p, extra) {
         if(method!=='agent'||!opts.expectFinal||p.agentId!=='main'||p.provider!=='openai'||p.model!=='test-model'
-          ||p.thinking!=='high'||!p.modelRun||p.promptMode!=='none'||!p.cleanupBundleMcpOnRunEnd
+          ||!p.modelRun||p.promptMode!=='none'||!p.cleanupBundleMcpOnRunEnd
           ||!p.sessionKey.startsWith('agent:main:model-run-')||extra.clientName!=='gateway-client'
           ||extra.mode!=='backend'||extra.scopes.join()!=='operator.admin')throw Error('wrong contract');
         return {result:{meta:{agentMeta:{provider:p.provider,model:p.model,fallbackAttempts:[]}},
-          payloads:[{text:createHash('sha256').update(p.message).digest('hex'),mediaUrl:null}]}};
+          payloads:[{text:JSON.stringify({hash:createHash('sha256').update(p.message).digest('hex'),thinking:Object.hasOwn(p,'thinking')?p.thinking:'absent'}),mediaUrl:null}]}};
       }
     `);
     const prompt = "Не обрезать исходный контекст. ".repeat(8_000);
-    const run = Bun.spawnSync(["node", join(import.meta.dir, "memory-model-run-stdin.mjs"), "--command", command, "--timeout", "120000"], {
-      stdin: new TextEncoder().encode(JSON.stringify({ model: "openai/test-model", thinking: "high", prompt })),
+    const run = (options: object) => Bun.spawnSync(["node", join(import.meta.dir, "memory-model-run-stdin.mjs"), "--command", command, "--timeout", "120000"], {
+      stdin: new TextEncoder().encode(JSON.stringify({ model: "openai/test-model", prompt, ...options })),
     });
-    expect(run.exitCode).toBe(0);
-    const result = JSON.parse(run.stdout.toString());
-    expect(result).toMatchObject({ ok: true, transport: "gateway", capability: "model.run", provider: "openai", model: "test-model", attempts: [] });
-    expect(result.outputs[0].text).toBe(createHash("sha256").update(prompt).digest("hex"));
-    const invalid = Bun.spawnSync(["node", join(import.meta.dir, "memory-model-run-stdin.mjs"), "--command", command, "--timeout", "120000"], {
-      stdin: new TextEncoder().encode(JSON.stringify({ model: "openai/test-model", thinking: "high", prompt, tools: ["forbidden"] })),
-    });
-    expect(invalid.exitCode).toBe(1);
-    expect(invalid.stderr.toString()).toBe("MODEL_RUN_STDIN_TRANSPORT_FAILED\n");
-    expect(invalid.stdout.length).toBe(0);
+    for (const thinking of [undefined, "off", "high"]) {
+      const response = run({ thinking });
+      expect(response.exitCode).toBe(0);
+      const result = JSON.parse(response.stdout.toString());
+      expect(result).toMatchObject({ ok: true, transport: "gateway", capability: "model.run", provider: "openai", model: "test-model", attempts: [] });
+      expect(JSON.parse(result.outputs[0].text)).toEqual({
+        hash: createHash("sha256").update(prompt).digest("hex"),
+        thinking: thinking ?? "absent",
+      });
+    }
+    for (const options of [{ thinking: null }, { thinking: "invalid" }, { tools: ["forbidden"] }]) {
+      const invalid = run(options);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr.toString()).toBe("MODEL_RUN_STDIN_TRANSPORT_FAILED\n");
+      expect(invalid.stdout.length).toBe(0);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

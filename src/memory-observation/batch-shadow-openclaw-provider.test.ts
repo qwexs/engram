@@ -59,18 +59,21 @@ describe("OpenClaw raw model-run provider", () => {
   test("large UTF-8 prompts cross stdin intact instead of exceeding the Linux per-argument bound", async () => {
     const prompt = "Точный источник — ".repeat(8_000);
     expect(Buffer.byteLength(prompt)).toBeGreaterThan(131_072);
-    let called = false;
+    const inputs: unknown[] = [];
     const provider = openClawRawModelRunProvider({ cwd: "/tmp", execute: (command, args, options) => {
-      called = true;
       expect(command).toBe("node");
       expect(args[0]).toEndWith("/scripts/memory-model-run-stdin.mjs");
       expect(args.every(arg => Buffer.byteLength(arg) < 1_000)).toBe(true);
       expect(args.join(" ")).not.toContain(prompt);
-      expect(JSON.parse(options.input!)).toEqual({ model: request.model, thinking: "high", prompt });
+      inputs.push(JSON.parse(options.input!));
       return { status: 0, signal: null, stdout: success(), stderr: "" };
     } });
     await expect(provider({ ...request, prompt, thinking: "high" })).resolves.toMatchObject({ resolvedModel: request.model });
-    expect(called).toBe(true);
+    await provider({ ...request, prompt });
+    expect(inputs).toStrictEqual([
+      { model: request.model, thinking: "high", prompt },
+      { model: request.model, prompt },
+    ]);
   });
 
   test("uses argv without a shell and returns exact model read-back without invented usage", async () => {
@@ -84,7 +87,7 @@ describe("OpenClaw raw model-run provider", () => {
     expect(seen?.command).toBe("openclaw");
     expect(seen?.args).toEqual([
       "infer", "model", "run", "--gateway", "--model", request.model,
-      "--thinking", "off", "--json", "--prompt", request.prompt,
+      "--json", "--prompt", request.prompt,
     ]);
     expect(result).toEqual({
       output: "{\"schema\":\"engram.memory-batch-shadow-output.v1\",\"groups\":[]}",
@@ -140,6 +143,9 @@ describe("OpenClaw gateway model-run provider", () => {
     expect(params).not.toHaveProperty("provider");
     expect(params).not.toHaveProperty("model");
     expect(params.promptMode).toBe("none");
+    expect(params).not.toHaveProperty("thinking");
+    await provider({ ...request, thinking: "off" });
+    expect(JSON.parse(seenArgs[8]).thinking).toBe("off");
   });
 
   test("fails closed on fallback, model mismatch, or missing measured economics", async () => {
@@ -181,9 +187,17 @@ describe("OpenClaw gateway model-run provider", () => {
 });
 
 
-test('explicit evaluator thinking is passed to the supported CLI, while malformed levels are rejected',async()=>{
- let calls=0;
- const provider=openClawRawModelRunProvider({cwd:'/tmp',execute:(_command,args)=>{calls++;expect(args[args.indexOf('--thinking')+1]).toBe('medium');return {status:0,signal:null,stdout:success(),stderr:''};}});
- await provider({...request,thinking:'medium'});expect(calls).toBe(1);
- await expect(provider({...request,thinking:'unbounded' as any})).rejects.toMatchObject({code:'UNSUPPORTED_REQUEST'});expect(calls).toBe(1);
+test("the CLI preserves explicit thinking levels and rejects malformed levels", async () => {
+  const calls: string[][] = [];
+  const provider = openClawRawModelRunProvider({ cwd: "/tmp", execute: (_, args) => {
+    calls.push(args);
+    return { status: 0, signal: null, stdout: success(), stderr: "" };
+  } });
+  for (const thinking of ["off", "low", "medium", "high"] as const) {
+    await provider({ ...request, thinking });
+    const args = calls.at(-1)!;
+    expect(args[args.indexOf("--thinking") + 1]).toBe(thinking);
+  }
+  await expect(provider({ ...request, thinking: "unbounded" as any })).rejects.toMatchObject({ code: "UNSUPPORTED_REQUEST" });
+  expect(calls).toHaveLength(4);
 });

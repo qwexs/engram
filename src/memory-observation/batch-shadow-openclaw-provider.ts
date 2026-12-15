@@ -95,12 +95,12 @@ export function openClawRawModelRunProvider(options: {
       fileURLToPath(new URL("../../scripts/memory-model-run-stdin.mjs", import.meta.url)),
       "--command", command, "--timeout", String(timeout),
     ], { cwd: options.cwd, timeout, maxBuffer,
-      input: JSON.stringify({ model: request.model, thinking: request.thinking ?? "off", prompt: request.prompt }) })
+      input: JSON.stringify({ model: request.model, thinking: request.thinking, prompt: request.prompt }) })
     : execute(command, [
       "infer", "model", "run",
       "--gateway",
       "--model", request.model,
-      "--thinking", request.thinking ?? "off",
+      ...(request.thinking === undefined ? [] : ["--thinking", request.thinking]),
       "--json",
       "--prompt", request.prompt,
     ], { cwd: options.cwd, timeout, maxBuffer });
@@ -163,7 +163,7 @@ export function openClawGatewayModelRunProvider(options: {
       sessionId,
       sessionKey: `agent:${options.agentId}:${sessionId}`,
       message: request.prompt,
-      thinking: request.thinking ?? "off",
+      thinking: request.thinking,
       modelRun: true,
       promptMode: "none",
       cleanupBundleMcpOnRunEnd: true,

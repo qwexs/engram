@@ -20,9 +20,9 @@ try {
   const raw = readFileSync(0, "utf8");
   if (Buffer.byteLength(raw) > 2 * 1024 * 1024) throw Error("INPUT_BOUND_EXCEEDED");
   const input = JSON.parse(raw);
-  if (Object.keys(input).sort().join() !== "model,prompt,thinking"
+  if (Object.keys(input).some(key => !["model", "prompt", "thinking"].includes(key))
     || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/.test(input.model ?? "")
-    || !["off", "low", "medium", "high"].includes(input.thinking)
+    || (input.thinking !== undefined && !["off", "low", "medium", "high"].includes(input.thinking))
     || typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("INVALID_MODEL_REQUEST");
   const config = configSdk.loadConfig();
   const entries = config.agents?.entries ?? {};
@@ -34,7 +34,8 @@ try {
   const response = await sdk.callGatewayFromCli("agent", { timeout: String(timeout), expectFinal: true, json: true }, {
     agentId, sessionId, sessionKey: `agent:${agentId}:${sessionId}`,
     message: input.prompt, provider: input.model.slice(0, slash), model: input.model.slice(slash + 1),
-    thinking: input.thinking, modelRun: true, promptMode: "none", cleanupBundleMcpOnRunEnd: true,
+    ...(input.thinking !== undefined && { thinking: input.thinking }),
+    modelRun: true, promptMode: "none", cleanupBundleMcpOnRunEnd: true,
     idempotencyKey: randomUUID(),
   }, { clientName: "gateway-client", mode: "backend", scopes: ["operator.admin"], progress: false });
   console.log(JSON.stringify({

@@ -1,4 +1,4 @@
-import { readSessionDomains } from "../domain-sessions.ts";
+import { isProfileSession, readSessionDomains } from "../domain-sessions.ts";
 import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -25,18 +25,44 @@ export function assertProjectWorkspace(entries: any, workspace: string, workspac
   }
 }
 
-export function configuredProjectSessions(workspace: string, workspaceId: string, names: string[]): MemoryObservationBindingV1[] {
+const MAX_WORKER_BINDINGS = 20;
+
+// Runtime-only index. Never persist profile keys in the rollout marker or
+// schedule one startup wake for every historical employee chat.
+const profileSessions = Symbol("profileSessions");
+
+function projectBinding(workspaceId: string, name: string, runtimeSessionKey: string): MemoryObservationBindingV1 {
+  return { runtimeSessionKey, scopeClass: "project", scopeId: `domain:${workspaceId}:${name}`,
+    requireOwner: false, allowedChannels: ["openclaw"] };
+}
+
+export function projectSessionIndex(workspace: string, workspaceId: string, names: string[]) {
   if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string")
     || new Set(names).size !== names.length || workspaceId === "main") {
     throw new Error("expected distinct project domains outside main");
   }
   const registry = readSessionDomains(workspace, workspaceId);
-  const bindings = names.flatMap(name => (registry.domain(name)?.keys ?? []).map((runtimeSessionKey): MemoryObservationBindingV1 => ({
-    runtimeSessionKey, scopeClass: "project", scopeId: `domain:${workspaceId}:${name}`,
-    requireOwner: false, allowedChannels: ["openclaw"],
-  })));
-  if (bindings.length > 20) throw new Error("project exceeds the Worker limit of 20 exact bindings");
-  return bindings.sort((a, b) => a.runtimeSessionKey.localeCompare(b.runtimeSessionKey));
+  const bindings: MemoryObservationBindingV1[] = [];
+  const profiles = new Map<string, { id: string; keys: string[]; routeRef: string }>();
+  for (const name of names) {
+    const domain = registry.domain(name);
+    if (!domain) continue;
+    if (domain.gatewayProfileId) {
+      if (!domain.keys.every(key => isProfileSession(key, workspaceId))) throw new Error("invalid personal session key");
+      profiles.set(name, { id: domain.gatewayProfileId, keys: domain.keys, routeRef: domain.routeRef });
+    } else {
+      for (const key of domain.keys) bindings.push(projectBinding(workspaceId, name, key));
+    }
+  }
+  if (bindings.length > MAX_WORKER_BINDINGS) throw new Error("project exceeds the Worker limit of 20 exact bindings");
+  bindings.sort((a, b) => a.runtimeSessionKey.localeCompare(b.runtimeSessionKey));
+  function lookup(key: string) {
+    const name = registry.owners.get(key);
+    const profile = name && profiles.get(name);
+    return profile ? { ...projectBinding(workspaceId, name, key), gatewayProfileId: profile.id,
+      routeRef: profile.routeRef } : null;
+  }
+  return { bindings, profiles, lookup };
 }
 
 export type MemoryObservationQmdBindingV1 = {
@@ -51,6 +77,8 @@ export type MemoryObservationQmdResolverV1 = {
 
 export type MemoryObservationBindingV1 = {
   runtimeSessionKey: string;
+  gatewayProfileId?: string;
+  routeRef?: string;
   scopeClass: "self" | "managers" | "company" | "project";
   scopeId: string;
   requireOwner: boolean;
@@ -73,6 +101,7 @@ export type MemoryObservationProjectionV1 = {
   mode: "shadow" | "canary";
   // v8 persists only the approved domains. Exact bindings live for one read.
   sessionDomains?: string[];
+  [profileSessions]?: ReturnType<typeof projectSessionIndex>;
   bindings: MemoryObservationBindingV1[];
   pluginDigest: `sha256:${string}`;
   inference: {
@@ -262,7 +291,11 @@ export function resolveMemoryObservationProjection(options: {
     if (!Array.isArray(projection.bindings) || projection.bindings.length || !projection.sessionDomains) {
       throw new MemoryObservationProjectionError("project sessions require domain selectors only");
     }
-    try { projection.bindings = configuredProjectSessions(options.workspace, options.workspaceId, projection.sessionDomains); }
+    try {
+      const index = projectSessionIndex(options.workspace, options.workspaceId, projection.sessionDomains);
+      projection.bindings = index.bindings;
+      if (index.profiles.size) Object.defineProperty(projection, profileSessions, { value: index });
+    }
     catch (error) { throw new MemoryObservationProjectionError(`project domain validation failed: ${String(error)}`); }
   }
   const limits = projection.limits;
@@ -273,7 +306,7 @@ export function resolveMemoryObservationProjection(options: {
     || !["shadow", "canary"].includes(projection.mode)
     || !Array.isArray(projection.bindings)
     || (projection.schema !== PROJECT_SESSIONS_SCHEMA && projection.bindings.length < 1)
-    || projection.bindings.length > 20
+    || projection.bindings.length > MAX_WORKER_BINDINGS
     || projection.bindings.some((binding) => !validBinding(binding, projection.schema))
     || new Set(projection.bindings.map((binding) => binding.runtimeSessionKey)).size !== projection.bindings.length
     || !DIGEST_RE.test(projection.pluginDigest)
@@ -360,6 +393,10 @@ export function memoryObservationBinding(
   runtimeSessionKey: string,
 ): MemoryObservationBindingV1 | null {
   if (!projection.enabled || !["shadow", "canary"].includes(projection.mode)) return null;
+  if (projection.schema === PROJECT_SESSIONS_SCHEMA) {
+    const personal = projection[profileSessions]?.lookup(runtimeSessionKey);
+    if (personal) return personal;
+  }
   // Exact authority wins independently of file order. A revoked exact route must
   // never be retried through the family selector by runtime callers.
   const binding = projection.bindings.find(candidate => candidate.runtimeSessionKey === runtimeSessionKey)
@@ -374,6 +411,17 @@ export function memoryObservationDailyNoteCanary(
 ): NonNullable<MemoryObservationProjectionV1["consumers"]>["dailyNote"] | null {
   if (!projection.enabled || projection.mode !== "canary") return null;
   return projection.consumers?.dailyNote ?? null;
+}
+
+// Ownership is enabled for the entire v8 projection at one effective time.
+export function profileBindingCounts(projection: MemoryObservationProjectionV1, now = new Date()) {
+  const profiles = projection[profileSessions]?.profiles;
+  let sessions = 0, observed = 0;
+  if (profiles) for (const { keys } of profiles.values()) {
+    sessions += keys.length;
+    if (keys.length && memoryObservationCaptureOwner(projection, keys[0]!, now) === "observer") observed += keys.length;
+  }
+  return { domains: profiles?.size ?? 0, sessions, observed };
 }
 
 export function memoryObservationCaptureOwner(

@@ -1,11 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildDomainPayload } from "../hooks/_lib/domain-inject.ts";
 import { resolveDomainContextSource } from "../src/context-delivery/source-adapters.ts";
 import { parseCanonicalSessionKey, renderedDeliverySourceBytes } from "../src/context-delivery/contracts.ts";
-import { configuredProjectSessions } from "../src/memory-observation/projection.ts";
+import { projectSessionIndex } from "../src/memory-observation/projection.ts";
 import { splitCanonicalSessionKey } from "../src/session-key.ts";
 
 const ENGRAM_DIR = join(import.meta.dir, "..");
@@ -585,7 +585,7 @@ describe("project session domain provisioning", () => {
     const registry = readRegistry();
     expect(registry.domains.shared.qmdCollections).toEqual(["shared"]);
     expect(registry.domains.alpha.sessionKeys).toBeUndefined();
-    expect(configuredProjectSessions(workspace, "team", ["alpha"])).toEqual([]);
+    expect(projectSessionIndex(workspace, "team", ["alpha"]).bindings).toEqual([]);
     expect(JSON.parse(readFileSync(qmd().FAKE_QMD_LOG, "utf8"))).toEqual([
       "--index", "lab", "collection", "add", join(workspace, "memory/domains/alpha"),
       "--name", "domain-alpha", "--mask", "**/*.md",
@@ -593,9 +593,65 @@ describe("project session domain provisioning", () => {
     const keys = ["agent:team:thread:1", "agent:team:thread:2"];
     registry.domains.alpha.sessionKeys = keys;
     await Bun.write(registryPath(), JSON.stringify(registry));
-    const bindings = configuredProjectSessions(workspace, "team", ["alpha"]);
+    const bindings = projectSessionIndex(workspace, "team", ["alpha"]).bindings;
     expect(bindings.map(b => b.runtimeSessionKey)).toEqual(keys);
     expect(bindings.every(b => b.scopeId === "domain:team:alpha")).toBe(true);
+  });
+
+  const route = ["--session-sender", "space", "--session-ref", "a".repeat(32)];
+
+  test("a shared sender prepares independent project domains before either first session", () => {
+    const config = readFileSync(join(workspace, "engram.json"), "utf8");
+    expect(runAddDomain([...args, ...route], qmd()).exitCode).toBe(0);
+    const beta = ["--domain", "beta", "--session-domain"];
+    const first = readRegistry();
+    expect(runAddDomain([...beta, "--gateway-profile", "space"], qmd()).exitCode).not.toBe(0);
+    expect(runAddDomain([...beta, ...route], qmd()).exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(first);
+    expect(runAddDomain([...beta, ...route.slice(0, -1), "b".repeat(32)], qmd()).exitCode).toBe(0);
+    const index = projectSessionIndex(workspace, "team", ["alpha", "beta"]);
+    expect(index.bindings).toEqual([]);
+    expect([...index.profiles.values()]).toEqual(["a", "b"].map(c => ({
+      id: "space", keys: [], routeRef: c.repeat(32),
+    })));
+    expect(readRegistry().domains.shared.qmdCollections).toEqual(["shared"]);
+    expect(readFileSync(join(workspace, "engram.json"), "utf8")).toBe(config);
+    const calls = readFileSync(qmd().FAKE_QMD_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(call => call[call.indexOf("--name") + 1])).toEqual(["domain-alpha", "domain-beta"]);
+  });
+
+  test("rejects incomplete or conflicting routes before creating collections", async () => {
+    const registry = readRegistry();
+    registry.domains.old = { type: "dev-project", enabled: false, sessionRoute: { sender: "past", ref: "d".repeat(32) } };
+    registry.domains.single = { type: "dev-project", gatewayProfileId: "alice" };
+    await Bun.write(registryPath(), JSON.stringify(registry));
+    for (const extra of [
+      route.slice(0, 2), route.slice(2), [...route, "--gateway-profile", "bob"],
+      [...route, "--session-ref", "b".repeat(32)], [...route, "--session-sender", "other"],
+      ["--session-sender", "gateway-owner", ...route.slice(2)],
+      ["--session-sender", "alice", ...route.slice(2)],
+      [...route.slice(0, -1), "d".repeat(32)], [...route.slice(0, -1), "A".repeat(32)],
+    ]) expect(runAddDomain([...args, ...extra], qmd()).exitCode).not.toBe(0);
+    expect(runAddDomain(["--domain", "alpha", ...route], qmd()).exitCode).not.toBe(0);
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify({ agent: "agent-main", workspace: { id: "main" } }));
+    expect(runAddDomain([...args, ...route], qmd()).exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(registry);
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
+  });
+
+  test("rejects obsolete profile options before preparing a domain", () => {
+    for (const flags of [["--gateway-profile", "alice"], ["--gateway-profile=alice"]]) {
+      expect(runAddDomain([...args, ...flags], qmd()).exitCode).not.toBe(0);
+    }
+    expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
+    expect(readRegistry().domains.alpha).toBeUndefined();
+  });
+
+  test("session domains allow an alias for the workspace root", () => {
+    const alias = join(workspace, "alias");
+    symlinkSync(workspace, alias, "junction");
+    expect(runAddDomain([...args, "--workspace", alias, "--session-sender", "space", "--session-ref", "a".repeat(32)], qmd()).exitCode).toBe(0);
+    expect(readRegistry().domains.alpha.sessionRoute.sender).toBe("space");
   });
 
   test("failed registration leaves preparation retryable", () => {
@@ -654,5 +710,109 @@ describe("project session domain provisioning", () => {
     }
     expect(existsSync(qmd().FAKE_QMD_LOG)).toBe(false);
     expect(readRegistry().domains.alpha).toBeUndefined();
+  });
+});
+
+describe("shared domain registry writers", () => {
+  const args = ["--type", "dev-project", "--domain", "alpha"];
+  const registry = () => join(workspace, "memory/domains/registry.json");
+
+  test("a conflict before commit leaves no scaffold and an ordinary retry succeeds", async () => {
+    const before = { domains: { sibling: { type: "dev-project" } } };
+    const after = { domains: { sibling: { type: "dev-project", sessionKeys: ["agent:team:thread:1"] } } };
+    await Bun.write(registry(), JSON.stringify(before));
+    // Inject a sibling write immediately after CLI preflight reads the registry.
+    const preload = join(workspace, "concurrent.js");
+    await Bun.write(preload, `
+      import { writeFileSync } from "node:fs";
+      const parse = JSON.parse;
+      JSON.parse = (text, reviver) => {
+        const value = parse(text, reviver);
+        if (value?.domains?.sibling) {
+          JSON.parse = parse;
+          writeFileSync(process.env.REGISTRY, process.env.UPDATED);
+        }
+        return value;
+      };
+    `);
+    const result = Bun.spawnSync(["bun", "--preload", preload, ADD_DOMAIN, ...args], {
+      cwd: workspace, env: { ...process.env, ENGRAM_WORKSPACE: workspace, ENGRAM_QMD: FAKE_QMD,
+        REGISTRY: registry(), UPDATED: JSON.stringify(after) },
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(readRegistry()).toEqual(after);
+    expect(existsSync(join(workspace, "memory/domains/alpha"))).toBe(false);
+    expect(runAddDomain(args).exitCode).toBe(0);
+    expect(readRegistry().domains.sibling).toEqual(after.domains.sibling);
+  });
+
+  test("a sibling write during QMD registration preserves both the domain and meta collections", async () => {
+    const update = join(workspace, "qmd-edit.js");
+    await Bun.write(update, `
+      const file = Bun.file(process.env.REGISTRY);
+      const registry = await file.json();
+      registry.domains.sibling.sessionKeys = ["agent:team:thread:1"];
+      await Bun.write(file, JSON.stringify(registry));
+    `);
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify({
+      workspace: { id: "team" }, qmd: { index: "lab", collections: ["domain-alpha"], commandArgs: [update] },
+    }));
+    await Bun.write(registry(), JSON.stringify({ domains: {
+      shared: { type: "meta-domain", metaDomain: true, qmdCollections: ["shared"] },
+      sibling: { type: "dev-project" },
+    } }));
+    const result = runAddDomain(args, { ENGRAM_QMD: process.execPath, REGISTRY: registry(),
+      XDG_CACHE_HOME: join(workspace, "cache") });
+    expect(result.exitCode).toBe(0);
+    const { domains } = readRegistry();
+    expect(domains.alpha.type).toBe("dev-project");
+    expect(domains.shared.qmdCollections).toEqual(["shared", "domain-alpha"]);
+    expect(domains.sibling.sessionKeys).toEqual(["agent:team:thread:1"]);
+  });
+
+  test("a failed file write rolls back only new files, leaving an ordinary retry possible", async () => {
+    const dir = join(workspace, "memory/domains/alpha");
+    const blocker = join(dir, "workflow.md");
+    mkdirSync(blocker, { recursive: true });
+    await Bun.write(join(dir, "status.md"), "existing note");
+    expect(runAddDomain(args).exitCode).not.toBe(0);
+    expect(existsSync(registry())).toBe(false);
+    expect(existsSync(join(dir, "README.md"))).toBe(false);
+    expect(existsSync(join(dir, "decisions.md"))).toBe(false);
+    expect(existsSync(blocker)).toBe(true);
+    rmSync(blocker, { recursive: true });
+    expect(runAddDomain(args).exitCode).toBe(0);
+    expect(readFileSync(join(dir, "status.md"), "utf8")).toBe("existing note");
+  });
+
+  test("session domains reject a linked registry before QMD, dangling links are never replaced", async () => {
+    const target = join(workspace, "shared.json");
+    symlinkSync(target, registry());
+    expect(runAddDomain(args).exitCode).not.toBe(0);
+    await Bun.write(target, JSON.stringify({ domains: {} }));
+    const log = join(workspace, "attempts");
+    await Bun.write(join(workspace, "engram.json"), JSON.stringify({
+      workspace: { id: "team" }, qmd: { index: "lab", collections: ["domain-alpha"],
+        commandArgs: [join(import.meta.dir, "fixtures/fake-qmd.js")] },
+    }));
+    expect(runAddDomain([...args, "--session-domain", "--session-sender", "space", "--session-ref", "a".repeat(32)],
+      { ENGRAM_QMD: process.execPath, FAKE_QMD_LOG: log }).exitCode).not.toBe(0);
+    expect(existsSync(log)).toBe(false);
+    expect(realpathSync(registry())).toBe(target);
+    expect(readRegistry()).toEqual({ domains: {} });
+  });
+
+  test("legacy creation and promotion update the linked registry without replacing the link", async () => {
+    const target = join(workspace, "shared.json");
+    await Bun.write(target, JSON.stringify({ domains: { staged: { type: "dev-project", pending: true } } }));
+    await Bun.write(join(workspace, "memory/domains/staged/README.md"), "fixture");
+    symlinkSync(target, registry());
+    const promote = Bun.spawnSync(["bun", join(ENGRAM_DIR, "scripts/promote-domain.js"), "--domain", "staged"],
+      { cwd: workspace, env: { ...process.env, ENGRAM_QMD: FAKE_QMD } });
+    expect(promote.exitCode).toBe(0);
+    expect((await Bun.file(target).json()).domains.staged.pending).toBeUndefined();
+    expect(runAddDomain(args).exitCode).toBe(0);
+    expect((await Bun.file(target).json()).domains.alpha.type).toBe("dev-project");
+    expect(realpathSync(registry())).toBe(target);
   });
 });

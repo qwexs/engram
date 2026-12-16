@@ -49,7 +49,7 @@ async function buildPlugin(): Promise<{ bytes: Buffer; digest: `sha256:${string}
     entrypoints: [join(repository, "integrations", "openclaw-context-delivery", "index.ts")],
     target: "node",
     format: "esm",
-    external: ["openclaw/plugin-sdk/core"],
+    external: ["openclaw/plugin-sdk/core", "openclaw/plugin-sdk/session-transcript-runtime"],
     minify: false,
     sourcemap: "none",
     write: false,

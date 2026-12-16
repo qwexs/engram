@@ -82,7 +82,8 @@ test.each([
   expect(readFileSync(queuePath, "utf8")).toBe(queueBefore);
 });
 
-test("batch worker accounts a runtime-policy pre-activation source without host or model calls", async () => {
+test.each(["pre-activation", "revoked route"])("batch worker accounts %s without model calls", async (kind) => {
+  const revoked = kind === "revoked route";
   const workspace = mkdtempSync(join(tmpdir(), "memory-batch-pre-activation-")); roots.push(workspace);
   const put = (relative: string, value: unknown) => {
     const path = join(workspace, relative); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(value));
@@ -91,18 +92,20 @@ test("batch worker accounts a runtime-policy pre-activation source without host 
   const policy = RUNTIME_POLICY;
   expect(sha256(policy)).not.toBe(sha256(JSON.parse(readFileSync(join(repository, "contracts/memory-observation/v1/authority-policy.json"), "utf8"))));
   const authority = registry.producers.find((entry: any) => entry.id === "openclaw-runtime");
-  const sessionKey = "agent:fixture-main:telegram:direct:100000001";
-  const scope = { workspaceId: "fixture-main", runtimeSessionKey: sessionKey, scopeClass: "self" as const, scopeId: "telegram:100000001" };
-  const at = "2026-08-25T00:00:00.000Z", before = "2026-08-24T18:00:00.000Z";
+  const sessionKey = revoked ? "agent:fixture-main:dashboard:00000000-0000-4000-8000-000000000001" : "agent:fixture-main:telegram:direct:100000001";
+  const scope = { workspaceId: "fixture-main", runtimeSessionKey: sessionKey, scopeClass: revoked ? "project" as const : "self" as const, scopeId: revoked ? "domain:fixture-main:alpha" : "telegram:100000001" };
+  const at = "2026-08-25T00:00:00.000Z", before = revoked ? new Date().toISOString() : "2026-08-24T18:00:00.000Z";
   put("engram.json", { workspace: { id: "fixture-main" } });
   put("memory-state/memory-observation/projection.json", {
-    schema: "engram.memory-observation-rollout.v2", workspaceId: "fixture-main", enabled: true, mode: "canary",
-    bindings: [{ runtimeSessionKey: sessionKey, scopeClass: scope.scopeClass, scopeId: scope.scopeId, requireOwner: true, allowedChannels: ["telegram"] }],
+    workspaceId: "fixture-main", enabled: true, mode: "canary",
+    ...(revoked ? { schema: "engram.memory-observation-rollout.v8", sessionDomains: ["alpha"], bindings: [] }
+      : { schema: "engram.memory-observation-rollout.v2", bindings: [{ runtimeSessionKey: sessionKey, scopeClass: scope.scopeClass, scopeId: scope.scopeId, requireOwner: true, allowedChannels: ["telegram"] }] }),
     pluginDigest: await sourcePluginDigest(), inference: { provider: "openai", model: "openai/gpt-5.6-terra", evaluateAfter: at },
     evaluation: { mode: "batch-cron", policyDigest: sha256("evaluation"), batch: { sourcePolicyDigest: sha256(policy),
       inactivityGapSeconds: 300, maxTurns: 8, maxEvidenceBytes: 262144, maxAgeSeconds: 900, maxInferenceCallsPerRun: 1, schedulerId: "fixture-batch" } },
     limits: { evidenceTtlHours: 72, maxJobs: 1000, maxBytes: 67108864, maxQueueAgeHours: 168, maxAttempts: 2, claimTtlSeconds: 300, maxInferenceCalls: 1 },
-    consumers: { dailyNote: { mode: "canary", applyAfter: at, timezone: "UTC", allowedObservationClasses: ["episodic.event", "episodic.decision"], maxAppliesPerWake: 1 } },
+    consumers: { dailyNote: { mode: "canary", applyAfter: at, timezone: "UTC", allowedObservationClasses: ["episodic.event", "episodic.decision"], maxAppliesPerWake: 1,
+      ...(revoked ? { qmdBinding: { resolver: "exact-session-registry", manifestPath: join(workspace, "manifest.json"), workspaceRegistryDigest: sha256("manifest") } } : {}) } },
     captureOwnership: { owner: "observer", effectiveAfter: at, foregroundDailyNoteCapture: "disabled" }, approvedBy: "operator", approvedAt: at,
   });
   const ledger = new MemoryObservationLedger({ workspace, workspaceId: "fixture-main", exactSessionKeys: [sessionKey], producerRegistry: registry,
@@ -113,13 +116,20 @@ test("batch worker accounts a runtime-policy pre-activation source without host 
     evidenceRefs: [{ kind: "source-turn", ref: sourceTurnId, digest: sha256("evidence") }],
     redactedEvidence: { source: { role: "user", text: "old request" }, outcome: { role: "assistant", text: "old completion" } },
     trustedInputs: ["completed-source-turn", "runtime-session-key", "workspace-binding", "source-completion-time"] }, new Date(before));
+  if (revoked) {
+    put("memory/domains/registry.json", { domains: { alpha: { type: "dev-project", enabled: false,
+      sessionRoute: { sender: "space", ref: "a".repeat(32) }, sessionKeys: [sessionKey] } } });
+    expect(ledger.listQueue()[0].status).toBe("queued");
+  }
   const bin = join(workspace, "bin"); mkdirSync(bin);
-  writeFileSync(join(bin, "openclaw"), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+  const host = revoked ? `[ "$*" = "config get agents.entries" ] || exit 91
+echo '${JSON.stringify({ "fixture-main": { workspace } })}'` : "exit 91";
+  writeFileSync(join(bin, "openclaw"), `#!/bin/sh\n${host}\n`, { mode: 0o755 });
   const run = () => Bun.spawnSync([process.execPath, join(repository, "scripts/memory-observation-batch-worker.ts"), "--workspace", workspace],
     { cwd: repository, env: { ...process.env, PATH: bin + ":" + process.env.PATH } });
   const result = run(); expect(result.exitCode, result.stderr.toString()).toBe(0);
-  expect(JSON.parse(result.stdout.toString())).toMatchObject({ evaluation: { status: "idle" }, health: { pending: 0, terminalFailures: 0 } });
-  expect(ledger.listQueue()[0]).toMatchObject({ status: "terminal", attempt: 0, reasonCode: "pre_activation_not_evaluated" });
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({ evaluation: { status: "idle" }, health: { pending: 0, terminalFailures: revoked ? 1 : 0 } });
+  expect(ledger.listQueue()[0]).toMatchObject({ status: "terminal", attempt: 0, reasonCode: revoked ? "session_unbound_not_evaluated" : "pre_activation_not_evaluated" });
   expect(run().exitCode).toBe(0);
 });
 

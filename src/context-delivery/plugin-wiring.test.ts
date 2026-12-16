@@ -42,7 +42,7 @@ test("production adapter compiles and registers one prompt contribution hook", a
     expect([...hooks.keys()].sort()).toEqual(["agent_end", "before_prompt_build"]);
     expect(hooks.get("before_prompt_build")).toHaveLength(1);
     expect(hooks.has("agent_turn_prepare")).toBe(false);
-    const output = hooks.get("before_prompt_build")![0]!({}, { trigger: "cron" });
+    const output = await hooks.get("before_prompt_build")![0]!({}, { trigger: "cron" });
     expect(output).toBeUndefined();
 
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../../integrations/openclaw-context-delivery/openclaw.plugin.json"), "utf8"));

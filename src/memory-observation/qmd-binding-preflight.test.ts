@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defineCanaryQmdRuntimeResolver,
-  preflightCanaryQmdBinding,
+  preflightCanaryQmdBinding, preflightProfileCollection,
   resolveCanaryQmdRuntimeBinding,
 } from "./qmd-binding-preflight.ts";
 
@@ -225,6 +225,11 @@ test("two full keys share a single pinned project collection but keep distinct b
   const lookup = (runtimeSessionKey: string) => resolveCanaryQmdRuntimeBinding({
     workspace, runtimeSessionKey, timezone: "UTC", destinationAt: source.applyAfter, resolver, context,
   });
+  const preflight = () => preflightProfileCollection({ workspace, workspaceId: "team", domainName: "alpha", resolver, context });
+  expect(preflight).toThrow("active profile");
+  writeFileSync(registry, JSON.stringify({ domains: { alpha: { type: "dev-project", sessionRoute: { sender: "space", ref: "a".repeat(32) } } } }));
+  expect(preflight).not.toThrow();
+  writeFileSync(registry, JSON.stringify({ domains: { alpha: { type: "dev-project", sessionKeys: keys } } }));
   const [a, b] = keys.map(lookup);
   expect(a!.collection).toBe(collection);
   expect(a!.destinationFile).toBe(join(path, "2026-08-28.md"));

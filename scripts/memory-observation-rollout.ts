@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { withDailyNoteLock } from "../src/daily-note-lock.ts";
 import { assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
 import { configuredGroupDirectBindings } from "../src/memory-observation/group-bindings.ts";
 import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-observation/group-bindings.ts";
@@ -26,15 +27,15 @@ import {
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5,
-  assertProjectWorkspace, supportsExactBindingSet, configuredProjectSessions, PROJECT_SESSIONS_SCHEMA,
-  resolveMemoryObservationProjection, memoryObservationProjectionPath,
+  assertProjectWorkspace, supportsExactBindingSet, projectSessionIndex, profileBindingCounts, PROJECT_SESSIONS_SCHEMA,
+  resolveMemoryObservationProjection, memoryObservationProjectionPath, storedProjection,
   type MemoryObservationProjectionV1,
 } from "../src/memory-observation/projection.ts";
 import { hasExactInferenceModelAuthorization } from "../src/memory-observation/inference-boundary.ts";
 import { deriveBatchEvaluationPolicyDigest } from "../src/memory-observation/batch-evaluation-policy.ts";
 import {
   defineCanaryQmdRuntimeResolver,
-  preflightCanaryQmdBinding,
+  preflightCanaryQmdBinding, preflightProfileCollection, preflightDomainAddition,
   resolveCanaryQmdRuntimeBinding,
 } from "../src/memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../src/qmd/context.ts";
@@ -52,6 +53,8 @@ function args(argv: string[]): Record<string, string | boolean> {
   for (let index = 3; index < argv.length; index++) {
     const value = argv[index]!;
     if (!value.startsWith("--")) throw new Error(`unknown positional argument: ${value}`);
+    if (value === "--add-session-domain" && Object.hasOwn(output, "add-session-domain"))
+      throw new Error("add exactly one session domain");
     const next = argv[index + 1];
     if (next && !next.startsWith("--")) { output[value.slice(2)] = next; index++; }
     else output[value.slice(2)] = true;
@@ -151,7 +154,7 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
   const expectedModel = marker?.inference?.model ?? null;
   const pluginLlmPolicy = configuredPluginLlmPolicy();
   let topicAuthorized = false;
-  if (isGroupProjectionSchema(marker?.schema)) {
+  if (marker && isGroupProjectionSchema(marker.schema)) {
     try {
       assertGroupHostRoutes(configuredTopicRoutes(), workspace, workspaceId, marker.bindings.filter(b => b.topicDomain || b.groupDomain));
       topicAuthorized = true;
@@ -211,7 +214,6 @@ async function buildPlugin(repository: string) {
         external: ["openclaw/plugin-sdk/core", "openclaw/plugin-sdk/session-transcript-runtime"],
         minify: false,
         sourcemap: "none",
-        write: false,
       });
     } finally { process.chdir(previous); }
   })();
@@ -280,12 +282,13 @@ function latestSourcePolicyDigest(workspace: string, keys: string[]): `sha256:${
   if (!existsSync(directory)) return sourceDigest;
   // Read each envelope once, even when a domain contains many sessions.
   const family = keys.length === 1 && keys[0]!.endsWith(":*") ? keys[0]!.slice(0, -1) : null;
+  const selected = new Set(keys);
   const latest = new Map<string, { sourceCompletedAt: string; policyDigest: string }>();
   for (const name of readdirSync(directory)) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const value = json(join(directory, name));
     const key = value?.scope?.runtimeSessionKey;
-    if (typeof key !== "string" || !(family ? key.startsWith(family) : keys.includes(key))
+    if (typeof key !== "string" || !(family ? key.startsWith(family) : selected.has(key))
       || typeof value.sourceCompletedAt !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.policyDigest)) continue;
     const selector = family ?? key;
     const previous = latest.get(selector);
@@ -322,6 +325,8 @@ disable       Immediate local projection kill switch (--ack-rollback)
 Common:
   --workspace <absolute path>
   --session-key <full agent session key or agent:<id>:* for a v3 family canary>
+  --add-session-domain <slug>    extend active v8 by one shared-profile domain (batch only; requires --qmd-manifest)
+  --plan-digest <digest>         confirm the reviewed addition on enable-batch-canary
   --session-domains <slug,...>   exact dev-project sessions from registry (batch only; requires --qmd-manifest)
   --group-domains <slug,...>     v5 exact groups without topics (same fleet worker)
   --peer-session-keys <key,...>  exact account-scoped Telegram DMs (batch only; requires --qmd-manifest)
@@ -341,6 +346,9 @@ const command = process.argv[2];
 if (!command || command === "help" || command === "--help") { help(); process.exit(command ? 0 : 1); }
 const batchCommandRequested = command === "plan-batch-canary" || command === "enable-batch-canary";
 const options = args(process.argv);
+const adding = options["add-session-domain"] !== undefined;
+if ((adding && !batchCommandRequested) || (!adding && options["plan-digest"] !== undefined))
+  throw new Error("domain addition requires a batch plan or activation");
 const repository = resolve(import.meta.dir, "..");
 const workspaceArgument = required(options, "workspace");
 if (!isAbsolute(workspaceArgument)) throw new Error("--workspace must be absolute");
@@ -398,8 +406,14 @@ if (command === "status") {
   const plugin = inspectPlugin();
   const hostBoundary = hostInferenceBoundary(marker);
   let exactBindingCount = Array.isArray(marker?.bindings) ? marker.bindings.length : 0;
+  let activeProfiles = 0;
   if (marker?.schema === PROJECT_SESSIONS_SCHEMA) {
-    try { exactBindingCount = resolveMemoryObservationProjection({ workspace, workspaceId }).bindings.length; }
+    try {
+      const current = resolveMemoryObservationProjection({ workspace, workspaceId });
+      const counts = profileBindingCounts(current);
+      activeProfiles = counts.domains;
+      exactBindingCount = current.bindings.length + counts.sessions;
+    }
     catch { exactBindingCount = 0; }
   }
   console.log(JSON.stringify({
@@ -416,7 +430,7 @@ if (command === "status") {
     } : null,
     activeReadBack: Boolean(plugin.installed && plugin.enabled && plugin.status === "loaded"
       && plugin.digest === bundle.digest && marker?.enabled === true && marker?.pluginDigest === bundle.digest
-      && (marker?.schema !== PROJECT_SESSIONS_SCHEMA || exactBindingCount > 0)
+      && (marker?.schema !== PROJECT_SESSIONS_SCHEMA || exactBindingCount > 0 || activeProfiles > 0)
       && (marker?.limits?.maxInferenceCalls !== 1
         || hostBoundary.active)
       && (marker?.mode !== "canary" || ((marker?.bindings?.length === 1 || supportsExactBindingSet(marker?.schema))
@@ -434,8 +448,10 @@ if (command === "disable") {
     console.log(JSON.stringify({ status: "already-disabled", workspaceId }));
     process.exit(0);
   }
-  const current = json(projectionPath);
-  atomicWrite(projectionPath, { ...current, enabled: false, disabledBy: approvedBy, disabledAt: new Date().toISOString() });
+  withDailyNoteLock(projectionPath, () => {
+    const current = json(projectionPath);
+    atomicWrite(projectionPath, { ...current, enabled: false, disabledBy: approvedBy, disabledAt: new Date().toISOString() });
+  });
   const readBack = json(projectionPath);
   if (readBack.enabled !== false || readBack.workspaceId !== workspaceId) throw new Error("disable read-back failed");
   console.log(JSON.stringify({ status: "disabled", workspaceId, projectionPath, readBack: true }, null, 2));
@@ -448,6 +464,101 @@ if (!["plan", "plan-canary", "plan-ownership", "plan-batch-canary", "enable-shad
 const batchCommand = batchCommandRequested;
 const ownershipCommand = batchCommand || command === "plan-ownership" || command === "enable-ownership";
 const canaryCommand = ownershipCommand || command === "plan-canary" || command === "enable-canary";
+function checkActivation(projection: MemoryObservationProjectionV1) {
+  acknowledged(options, "ack-loaded-plugin-readback");
+  if (canaryCommand) {
+    acknowledged(options, "ack-canary");
+    if (ownershipCommand) {
+      acknowledged(options, "ack-foreground-offload");
+      acknowledged(options, "ack-decision-sidecars");
+      if (batchCommand) {
+        acknowledged(options, "ack-batch-cron");
+        acknowledged(options, "ack-immediate-evaluator-off");
+      }
+    } else acknowledged(options, "ack-event-only");
+    acknowledged(options, "ack-kill-switch");
+  } else {
+    acknowledged(options, "ack-shadow");
+  }
+  const plugin = inspectPlugin();
+  if (!plugin.installed || !plugin.enabled || plugin.status !== "loaded" || plugin.digest !== bundle.digest || plugin.diagnostics.length > 0) {
+    throw new Error("installed plugin is not loaded with the planned bytes and clean diagnostics");
+  }
+  if (!hostInferenceBoundary(projection).active) {
+    throw new Error("host inference boundary read-back failed");
+  }
+  return plugin;
+}
+
+// Extending the admission list must not re-date a live queue or derive a
+// different evaluator identity for jobs already admitted under this policy.
+function planAddition() {
+  const name = required(options, "add-session-domain");
+  const approvedBy = required(options, "approved-by");
+  const approvedAt = new Date(required(options, "approved-at")).toISOString();
+  const allowed = ["workspace", "add-session-domain", "qmd-manifest", "approved-by", "approved-at", "plan-digest"];
+  if (approvedBy.length > 300 || Object.keys(options).some(key => !allowed.includes(key) && !key.startsWith("ack-")))
+    throw new Error("domain addition cannot replace existing policy or bindings");
+  const current = storedProjection(resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest: bundle.digest }));
+  const previous = current.consumers?.dailyNote.qmdBinding;
+  if (current.schema !== PROJECT_SESSIONS_SCHEMA || !current.sessionDomains || !previous || !("resolver" in previous)
+    || ["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file)))) {
+    throw new Error("domain addition requires an active dedicated v8 Worker");
+  }
+  const unchanged = current.sessionDomains.includes(name);
+  const names = unchanged ? current.sessionDomains : [...current.sessionDomains, name].sort();
+  const context = resolveQmdContext({ value: workspace, source: "explicit" });
+  const resolver = defineCanaryQmdRuntimeResolver({ workspace, workspaceId,
+    manifestPath: required(options, "qmd-manifest"), context });
+  preflightDomainAddition({ workspace, workspaceId, domainName: name, names, previous, resolver, context });
+  if (unchanged && JSON.stringify(resolver) !== JSON.stringify(previous))
+    throw new Error("existing domain uses a different QMD snapshot");
+  const projection = unchanged ? current : {
+    ...current, approvedBy, approvedAt, sessionDomains: names,
+    consumers: { dailyNote: { ...current.consumers!.dailyNote, qmdBinding: resolver } },
+  };
+  return { projection, unchanged, planDigest: additionDigest(projection, unchanged) };
+}
+
+// Pin assignments, not the growing list of chats. A retry works after the first session.
+function additionDigest(projection: MemoryObservationProjectionV1, unchanged: boolean) {
+  const name = required(options, "add-session-domain");
+  const names = projection.sessionDomains!;
+  const index = projectSessionIndex(workspace, workspaceId, names);
+  const sender = index.profiles.get(name)?.id;
+  if (!sender || names.some(n => !index.profiles.get(n)?.routeRef || index.profiles.get(n)?.id !== sender)
+    || (!unchanged && index.profiles.get(name)!.keys.length))
+    throw new Error("expected an empty domain with the same shared sender");
+  const routes = names.map(n => [n, sender, index.profiles.get(n)!.routeRef]);
+  return "sha256:" + createHash("sha256").update(JSON.stringify([name, projection, routes])).digest("hex");
+}
+
+if (adding) {
+  const plan = planAddition();
+  if (command === "plan-batch-canary") {
+    console.log(JSON.stringify({ schema: "engram.memory-observation-plan.v1", status: "planned-batch-canary",
+      mutatesRuntime: false, ...plan, hostBoundary: hostInferenceBoundary(plan.projection) }, null, 2));
+    process.exit(0);
+  }
+  const confirmed = required(options, "plan-digest");
+  if (confirmed !== plan.planDigest) throw new Error("domain addition plan changed");
+  checkActivation(plan.projection);
+  withDailyNoteLock(projectionPath, () => {
+    const live = planAddition();
+    // Only recheck routes and publish under the short lock used by first-session enrollment.
+    withDailyNoteLock(join(workspace, "memory/domains/registry.json"), () => {
+      if (live.planDigest !== confirmed || additionDigest(live.projection, live.unchanged) !== confirmed)
+        throw new Error("domain addition plan changed");
+      if (!live.unchanged) atomicWrite(projectionPath, live.projection);
+    });
+    const saved = storedProjection(resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest: bundle.digest }));
+    if (JSON.stringify(saved) !== JSON.stringify(live.projection)) throw new Error("projection read-back mismatch");
+    console.log(JSON.stringify({ schema: "engram.memory-observation-activation.v1", status: "enabled-batch-canary",
+      workspaceId, projectionPath, planDigest: confirmed, unchanged: live.unchanged, readBack: true }, null, 2));
+  });
+  process.exit(0);
+}
+
 const topicNames = typeof options["topic-domains"] === "string" ? String(options["topic-domains"]).split(",").map(s => s.trim()) : null;
 const groupNames = typeof options["group-domains"] === "string" ? String(options["group-domains"]).split(",").map(s => s.trim()) : null;
 if (topicNames && groupNames) throw new Error("choose topic-domains or group-domains, not both");
@@ -471,17 +582,19 @@ if (sessionDomains !== undefined && (typeof sessionDomains !== "string" || !batc
   throw new Error("--session-domains requires batch mode without other scope options");
 }
 const projectDomains = typeof sessionDomains === "string" ? sessionDomains.split(",").map(name => name.trim()).sort() : null;
-const projectBindings = projectDomains ? configuredProjectSessions(workspace, workspaceId, projectDomains) : null;
+const project = projectDomains ? projectSessionIndex(workspace, workspaceId, projectDomains) : null;
+const projectBindings = project?.bindings ?? null;
+const profileKeys = project ? [...project.profiles.values()].flatMap(profile => profile.keys) : [];
 const projectCollections = projectBindings && new Map(projectBindings.map(b => [b.scopeId, b]));
-if (projectDomains && projectCollections?.size !== projectDomains.length) {
-  throw new Error("each selected domain needs a session for initial QMD preflight");
+if (projectDomains && project && projectCollections && projectCollections.size + project.profiles.size !== projectDomains.length) {
+  throw new Error("each selected domain needs a session or an active session route for QMD preflight");
 }
 if (projectDomains && ["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file)))) {
   throw new Error("project domains require a dedicated Worker without static execution profiles or model transitions");
 }
 const exactBindings = projectBindings ?? peerBindings ?? topicBindings;
 const sessionKey = exactBindings ? exactBindings.map(b => b.runtimeSessionKey).join(",") : required(options, "session-key");
-if (!sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
+if (!project && !sessionKey.startsWith("agent:")) throw new Error("--session-key must be a full canonical agent session key");
 const personalBinding = !exactBindings && !sessionKey.startsWith("agent:main:")
   ? personalBatchBinding(configuredPersonalRoutes(), workspace, workspaceId, sessionKey) : null;
 if (personalBinding && !batchCommand) throw new Error("non-main personal activation requires the batch evaluator");
@@ -533,7 +646,7 @@ const projection: MemoryObservationProjectionV1 = {
 
 if (batchCommand) {
   const schedulerId = required(options, "scheduler-id");
-  const sourceKeys = projectBindings?.map(binding => binding.runtimeSessionKey) ?? peerKeys ?? [sessionKey];
+  const sourceKeys = projectBindings ? [...projectBindings.map(binding => binding.runtimeSessionKey), ...profileKeys] : peerKeys ?? [sessionKey];
   const sourcePolicyDigest = latestSourcePolicyDigest(workspace, sourceKeys);
   if (existsSync(projectionPath)) {
     const current = json(projectionPath);
@@ -616,6 +729,10 @@ if (canaryCommand && (qmdCollection || qmdManifestPath)) {
       manifestPath: qmdManifestPath,
       context,
     });
+    if (project) for (const domainName of project.profiles.keys()) {
+      preflightProfileCollection({ workspace, workspaceId, domainName,
+        resolver: projection.consumers!.dailyNote.qmdBinding, context });
+    }
     const qmdBindings = projectCollections?.values() ?? exactBindings;
     if (qmdBindings) for (const binding of qmdBindings) {
       resolveCanaryQmdRuntimeBinding({ workspace, runtimeSessionKey: binding.runtimeSessionKey,
@@ -646,36 +763,16 @@ if (command === "plan" || command === "plan-canary" || command === "plan-ownersh
     projectionPath,
     pluginDigest: bundle.digest,
     projection,
-    ...(projectBindings && { exactBindingCount: projectBindings.length }),
+    ...(projectBindings && { exactBindingCount: projectBindings.length + profileKeys.length }),
     hostBoundary: hostInferenceBoundary(projection),
   }, null, 2));
   process.exit(0);
 }
 
-acknowledged(options, "ack-loaded-plugin-readback");
-if (canaryCommand) {
-  acknowledged(options, "ack-canary");
-  if (ownershipCommand) {
-    acknowledged(options, "ack-foreground-offload");
-    acknowledged(options, "ack-decision-sidecars");
-    if (batchCommand) {
-      acknowledged(options, "ack-batch-cron");
-      acknowledged(options, "ack-immediate-evaluator-off");
-    }
-  } else acknowledged(options, "ack-event-only");
-  acknowledged(options, "ack-kill-switch");
-} else {
-  acknowledged(options, "ack-shadow");
-}
-const plugin = inspectPlugin();
-if (!plugin.installed || !plugin.enabled || plugin.status !== "loaded" || plugin.digest !== bundle.digest || plugin.diagnostics.length > 0) {
-  throw new Error("installed plugin is not loaded with the planned bytes and clean diagnostics");
-}
-if (!hostInferenceBoundary(projection).active) {
-  throw new Error("host inference boundary read-back failed");
-}
-if (existsSync(projectionPath)) {
-  const current = json(projectionPath);
+const plugin = checkActivation(projection);
+const currentProjection = existsSync(projectionPath) ? json(projectionPath) : null;
+if (currentProjection) {
+  const current = currentProjection;
   const sameAuthority = current.workspaceId === projection.workspaceId
     && (projectDomains || current.schema === PROJECT_SESSIONS_SCHEMA
       ? current.schema === projection.schema && JSON.stringify(current.sessionDomains) === JSON.stringify(projectDomains)
@@ -689,7 +786,6 @@ if (existsSync(projectionPath)) {
     throw new Error("existing projection has different authority; disable and review it before replacement");
   }
 }
-const currentProjection = existsSync(projectionPath) ? json(projectionPath) : null;
 if (currentProjection && JSON.stringify(currentProjection) !== JSON.stringify(projection)) {
   assertModelTransitionRetirable(workspace, currentProjection);
 }
@@ -723,8 +819,12 @@ const publish = () => {
     if (JSON.stringify(json(qualityRolloutPath)) !== JSON.stringify(reboundQualityRollout)) throw new Error("quality rollout read-back mismatch");
   }
 };
-if (currentProjection) publishAfterModelTransitionDrain(workspace, currentProjection, projection, publish);
-else publish();
+mkdirSync(dirname(projectionPath), { recursive: true, mode: 0o700 });
+withDailyNoteLock(projectionPath, () => {
+  if (currentProjection) publishAfterModelTransitionDrain(workspace, currentProjection, projection, publish);
+  else if (!existsSync(projectionPath)) publish();
+  else throw new Error("projection changed before activation");
+});
 const readBack = json(projectionPath);
 if (JSON.stringify(readBack) !== JSON.stringify(projection)) throw new Error("projection read-back mismatch");
 if (projectDomains) resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest: bundle.digest });

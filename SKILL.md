@@ -5,7 +5,10 @@ description: "Engram memory operations and ownership-aware capture."
 
 # Engram Memory System
 
-> v3.6.5. Repository-owned source; changes require an explicit maintenance request.
+> Repository-owned source. Changes require an explicit maintenance request.
+> [Package version](package.json) can span multiple builds. Identify the running
+> build by its deployed revision (release manifest or Git SHA). Check the CLI
+> flags in that same build before using them.
 > Use the canonical installed scripts; do not make divergent workspace copies.
 > Changelog: [CHANGELOG.md](CHANGELOG.md) · Script reference: [references/scripts.md](references/scripts.md) · Watchdog: [references/watchdog.md](references/watchdog.md)
 

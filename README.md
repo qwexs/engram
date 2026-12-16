@@ -7,7 +7,7 @@
 Engram is an [OpenClaw](https://github.com/openclaw/openclaw) memory system for personal agents, project chats, and agent teams. Its current architecture is built around **Memory Worker**: a post-turn pipeline that turns completed conversations into compact operational memory without asking the foreground agent to remember to write it down.
 
 - automatic episodic capture for Events and Decisions;
-- exact workspace/session isolation;
+- separate chat histories and explicit domain memory sharing.
 - crash-safe queues, immutable observations, and read-back receipts;
 - Knowledge Graph v3 for explicit durable assertions;
 - hybrid retrieval through QMD (BM25 + embeddings + rerank);
@@ -124,8 +124,10 @@ Domains give ephemeral workers and long-running chats a persistent, bounded cont
 | `topic-thread` | forum topic | project channel with curated memory |
 | `peer-direct` | DM | private 1:1 contour |
 | `group-direct` | group | shared group contour |
-| `dev-project` | KG entity | engineering work and spawned subagents |
+| `dev-project` | KG entity or session binding | project work or multiple chats in one domain |
 | `cron-task` | schedule | background workers with durable state |
+
+[Multiple sessions in one domain](references/domain-sessions.md) can share daily notes and one QMD collection. For employee chats, one agent and Gateway profile serve the workspace. A trusted service selects the employee’s domain on every turn and checks chat access. Each chat keeps its own history and Worker receipts.
 
 Topic domains keep `decisions.md`, `status.md`, and `changelog.md`. Domain context is injected at bootstrap; it is not copied into every prompt or exposed to sibling projects.
 

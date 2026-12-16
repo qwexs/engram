@@ -16,19 +16,19 @@ The memory system uses three layers, each serving a different purpose:
 │  Main session only                          │
 ├─────────────────────────────────────────────┤
 │  Layer 1: Daily Notes (memory/)             │
-│  Raw session notes, per-session isolation   │
+│  Daily notes by session or domain           │
 │  All sessions (main, telegram, discord)     │
 └─────────────────────────────────────────────┘
 ```
 
 ### Layer 1: Daily Notes
 
-Raw session notes stored per-session in `memory/agent-{id}/{session}/YYYY-MM-DD.md`.
+By default, session notes are stored in `memory/agent-{id}/{session}/YYYY-MM-DD.md`.
 
 - Created automatically at session start or during heartbeat
 - Rotated to archives when exceeding 1000 lines
 - Indexed by QMD for search
-- Each session is fully isolated (see Session Isolation)
+- For [bound project sessions](domain-sessions.md), daily notes go to the domain directory.
 
 ### Layer 2: Knowledge Graph
 
@@ -53,19 +53,19 @@ Curated personal wisdom distilled from daily notes during memory maintenance:
 
 ## Session Isolation
 
-**Golden Rule: Memory is isolated by session.**
+Keep transcripts and Worker receipts scoped to the exact session. Sessions explicitly bound to the same domain share its daily notes and one QMD collection.
 
 | Session Type | Memory Path | QMD Collection | Access |
 |-------------|-------------|----------------|--------|
-| Main (personal) | `memory/agent-{id}/main/` | `openclaw-memory-agent-{id}-main` | Full: MEMORY.md + life/ + all collections |
+| Main (personal) | `memory/agent-{id}/main/` | `openclaw-memory-agent-{id}-main` | Subject to workspace policy |
+| Bound project session | `memory/domains/{slug}/` | `domain-{slug}` | Assigned domain, subject to QMD policy |
 | Telegram group | `memory/agent-{id}/telegram-{groupId}/` | `openclaw-memory-agent-{id}-telegram-{groupId}` | ONLY own daily notes |
 | Discord channel | `memory/agent-{id}/discord-{channelId}/` | `openclaw-memory-agent-{id}-discord-{channelId}` | ONLY own daily notes |
 
 **Rules:**
-- Each session = isolated memory silo
-- **NEVER cross-reference** memory between sessions
+- A shared Gateway profile identifies the workspace sender. For automatic enrollment the trusted service also supplies a domain reference on every turn. It enforces chat ownership before history access and sending.
+- Do not use another session’s transcript as shared memory. Domain routing does not grant filesystem or tool permissions.
 - Group chats **CANNOT see** main session memory (MEMORY.md or life/)
-- Main session has full access to everything
 - Always specify `-c <collection>` flag in QMD queries
 
 ## Data Flow
@@ -167,7 +167,7 @@ See [qmd-setup.md](qmd-setup.md) for installation and configuration.
 | Tiered Retrieval | summary.md first, items.json on demand |
 | No-Deletion Rule | Facts are superseded, never deleted |
 | Memory Decay | Hot/Warm/Cold tiers based on recency |
-| Session Isolation | Security boundary per session |
+| Session Isolation | Separate chat histories, explicit domain sharing |
 | QMD Hybrid Search | 96% token reduction via indexed search |
 | Heartbeat Automation | Extraction → synthesis → maintenance cycle |
 | Confidence Scoring | 0.0-1.0 metacognition per fact |

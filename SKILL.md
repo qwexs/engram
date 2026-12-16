@@ -142,12 +142,12 @@ For full architecture: [references/architecture.md](references/architecture.md)
 
 ### Session Isolation
 
-**Golden Rule: Memory is isolated by session.**
+Keep transcripts and Worker receipts scoped to the exact session. Sessions explicitly bound to the same domain share its daily notes and one QMD collection.
 
 | Session Type | Memory Scope | KG Access | Daily Notes |
 |---|---|---|---|
 | Authorized direct chat | Own KG + explicitly readable collections | Typed ingress only | Ownership-aware |
-| [Explicit project sessions](references/domain-sessions.md) | One shared domain collection | ❌ | Shared domain daily notes, exact session receipts |
+| [Project sessions (manual or routed)](references/domain-sessions.md) | One shared domain collection | ❌ | Shared domain daily notes, exact session receipts |
 | Group (topic) | Domain context only | ❌ | ✅ (own session) |
 | Subagent (cleanup:delete) | Domain only | ❌ | ❌ (uses changelog) |
 
@@ -156,6 +156,14 @@ For full architecture: [references/architecture.md](references/architecture.md)
   of its configured collections and that policy, not universal access.
 - Group chats **CANNOT** see `MEMORY.md` or `life/` — only main session has full KG access.
 - **Always** specify `-c <collection>` in QMD queries — never query without a collection flag.
+
+### Employee chats on a shared agent
+
+Use [domain sessions](references/domain-sessions.md) when a trusted service owns chat access and sends a verified route on every turn.
+
+- Reuse the workspace agent and Gateway profile. Each employee has one `dev-project` domain with a stable `sessionRoute`. Do not create a profile, agent or collection per chat.
+- Check the existing assignment first. For a new employee, use the service's sender and opaque reference. Never infer them from chat text or use a Telegram DM binding.
+- Verify QMD access and Worker enrollment before the first message. For an active shared v8 Worker use `--add-session-domain`. The first verified turn registers the session automatically. If routing fails, check the assignment before retrying. Never add keys manually to bypass it.
 
 ### Every Session Startup (automated by hooks)
 
@@ -422,7 +430,7 @@ Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 
 | Type | Binding | Use case |
 |------|---------|----------|
-| `dev-project` | `kgEntity` in registry | Development, linked to KG, subagent on demand |
+| `dev-project` | `kgEntity` for KG projects, `sessionKeys` or `sessionRoute` for session domains | Project work or shared notes across assigned chats |
 | `cron-task` | — | Periodic tasks, subagent on schedule |
 | `topic-thread` | `topic: {chatId, topicId}` | Telegram topic as memory contour |
 | `peer-direct` | `peer: {chatId}` | [Telegram DMs in a shared workspace](references/peer-direct.md) |
@@ -431,7 +439,7 @@ Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 
 ### Key Rules
 
-1. **One domain = one active subagent** at any given time
+1. Run at most one writing subagent per domain at a time. This does not limit the number of chats bound to that domain.
 2. `decisions.md` — read-only for subagents; changes via PROPOSAL in changelog
 3. Subagent does NOT write to daily notes or `life/`
 4. QMD: only permitted domain/exact-session collections through the workspace-aware CLI

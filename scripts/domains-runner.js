@@ -8,8 +8,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { writableRegistryPath } from "../src/domain-sessions.ts";
-import { withDailyNoteLock } from "../src/daily-note-lock.ts";
 import { observerOwnsDomainProjection } from "./_lib/observer-daily-ownership.ts";
 
 const EXPECTED_FILES_BY_TYPE = {
@@ -344,18 +342,17 @@ function archiveTopicThreadDomain({ name, config, domainsRoot, nowMs, dryRun = t
   if (existsSync(archiveDir)) {
     return { archived: false, reason: `archive dir already exists: ${archiveDir}` };
   }
-  // A concurrent first message may have added a session to a sibling domain.
-  const registryPath = writableRegistryPath(domainsRoot);
-  withDailyNoteLock(registryPath, () => {
-    const reg = readJson(registryPath);
-    renameSync(domainDir, archiveDir);
-    if (!reg.domains) reg.domains = {};
-    if (!reg.domains[name]) reg.domains[name] = {};
-    reg.domains[name].archived = true;
-    reg.domains[name].archivedAt = new Date(nowMs).toISOString();
-    reg.domains[name].archivePath = relative(domainsRoot, archiveDir);
-    writeJson(registryPath, reg);
-  });
+  // Atomic rename of the entire domain dir to archives/{slug}/
+  renameSync(domainDir, archiveDir);
+  // Mutate registry
+  const registryPath = join(domainsRoot, "registry.json");
+  const reg = readJson(registryPath);
+  if (!reg.domains) reg.domains = {};
+  if (!reg.domains[name]) reg.domains[name] = {};
+  reg.domains[name].archived = true;
+  reg.domains[name].archivedAt = new Date(nowMs).toISOString();
+  reg.domains[name].archivePath = relative(domainsRoot, archiveDir);
+  writeJson(registryPath, reg);
   return { archived: true, archivePath: archiveDir, ageDays };
 }
 

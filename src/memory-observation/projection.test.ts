@@ -1,12 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { enrollSession } from "./enroll-session.ts";
 import { observerOwnsDailyCapture } from "../../scripts/_lib/observer-daily-ownership.ts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  profileBindingCounts, PROJECT_SESSIONS_SCHEMA, storedProjection,
+  configuredProjectSessions, PROJECT_SESSIONS_SCHEMA, storedProjection,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
@@ -277,6 +275,7 @@ describe("memory observation rollout projection", () => {
     const keys = ["agent:team:thread:1", "agent:team:thread:2"];
     const alpha = { type: "dev-project", sessionKeys: keys };
     writeFileSync(path, JSON.stringify({ domains: { alpha } }));
+    const bindings = configuredProjectSessions(root, "team", ["alpha"]);
     const load = () => resolveMemoryObservationProjection({ workspace: root, workspaceId: "team" });
     const marker = { ...familyProjection(), workspaceId: "team", schema: PROJECT_SESSIONS_SCHEMA, sessionDomains: ["alpha"], bindings: [] };
     writeProjection(root, marker);
@@ -306,57 +305,16 @@ describe("memory observation rollout projection", () => {
       writeFileSync(path, JSON.stringify({ domains: { alpha: { ...alpha, sessionKeys: [keys[1]], ...inactive }, beta } }));
       expect(load().bindings.map(b => b.runtimeSessionKey)).toEqual([keys[0]!]);
     }
-    writeProjection(root, { ...marker, bindings: current.bindings });
+    writeProjection(root, { ...marker, bindings });
     expect(load).toThrow();
     writeProjection(root, marker);
     writeFileSync(path, JSON.stringify({ domains: { alpha, beta: alpha } }));
     expect(load).toThrow();
-    const full = Array.from({ length: 20 }, (_, i) => "agent:team:thread:" + i);
-    writeFileSync(path, JSON.stringify({ domains: { alpha: { ...alpha, sessionKeys: full } } }));
-    expect(load().bindings).toHaveLength(20);
-    writeFileSync(path, JSON.stringify({ domains: { alpha: { ...alpha, sessionKeys: [...full, "agent:team:thread:21"] } } }));
-    expect(load).toThrow("limit");
     for (const key of ["agent:other:thread:1", "agent:team:*", "agent:team:main", "agent:team:telegram:direct:12", "agent:team:../bad"]) {
       writeFileSync(path, JSON.stringify({ domains: { alpha: { ...alpha, sessionKeys: [key] } } }));
+      expect(() => configuredProjectSessions(root, "team", ["alpha"])).toThrow();
       expect(load).toThrow();
     }
-  });
-
-  test("profile chats use exact lookups outside the static limit and keep daily ownership", () => {
-    const root = workspace();
-    const path = join(root, "memory/domains/registry.json");
-    const key = () => "agent:team:dashboard:" + randomUUID();
-    const profile = (id: string) => {
-      mkdirSync(join(root, "memory/domains", id), { recursive: true });
-      return { type: "dev-project", gatewayProfileId: id, sessionKeys: Array.from({ length: 2500 }, key) };
-    };
-    const alice = profile("alice"), bob = profile("bob");
-    const manual = { type: "dev-project", sessionKeys: ["agent:team:thread:1"] };
-    mkdirSync(join(root, "memory/domains/manual"));
-    writeFileSync(join(root, "engram.json"), JSON.stringify({ workspace: { id: "team" } }));
-    writeFileSync(path, JSON.stringify({ domains: { alice, bob, manual } }));
-    const marker = { ...familyProjection(), workspaceId: "team", schema: PROJECT_SESSIONS_SCHEMA,
-      sessionDomains: ["alice", "manual"], bindings: [] };
-    const load = () => resolveMemoryObservationProjection({ workspace: root, workspaceId: "team" });
-    writeProjection(root, marker);
-    const before = load();
-    expect(before.bindings.map(b => b.runtimeSessionKey)).toEqual(manual.sessionKeys);
-    expect(storedProjection(before)).toEqual(marker);
-    expect(memoryObservationBinding(before, bob.sessionKeys[0]!)).toBeNull();
-    expect(memoryObservationBinding(before, key())).toBeNull();
-    const next = key();
-    enrollSession({ workspace: root, agentId: "team", domainName: "alice", profileId: "alice", sessionKey: next }, () => {});
-    const current = load();
-    expect(profileBindingCounts(current, new Date("2026-10-01"))).toEqual({ domains: 1, sessions: 2501, observed: 2501 });
-    for (const selected of [next, alice.sessionKeys[0]!, alice.sessionKeys[2499]!]) {
-      expect(memoryObservationBinding(current, selected)).toMatchObject({
-        runtimeSessionKey: selected, scopeId: "domain:team:alice", allowedChannels: ["openclaw"],
-      });
-      expect(observerOwnsDailyCapture(root, "team", selected, new Date("2026-10-01"))).toBe(true);
-    }
-    writeFileSync(path, JSON.stringify({ domains: { alice: { ...alice, enabled: false }, bob, manual } }));
-    expect(memoryObservationBinding(load(), alice.sessionKeys[0]!)).toBeNull();
-    expect(observerOwnsDailyCapture(root, "team", alice.sessionKeys[0]!)).toBe(false);
   });
 
   test("admits one v3 main-agent family selector while retaining exact resolved session scope", () => {

@@ -1,4 +1,3 @@
-import { confirmedProfile } from "../profile-session.ts";
 import { resolve } from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/core";
 import { ContextDeliveryOwner } from "../../src/context-delivery/owner.ts";
@@ -20,10 +19,9 @@ export default definePluginEntry({
     });
     const loggedReceipts = new Map<string, string>();
 
-    api.on("before_prompt_build", async (event: any, ctx: any) => {
+    api.on("before_prompt_build", (event: any, ctx: any) => {
       try {
-        const profile = await confirmedProfile(api.runtime, event, ctx, "deliver");
-        const result = owner.prepare(event || {}, ctx || {}, profile?.profileId, profile?.routeRef);
+        const result = owner.prepare(event || {}, ctx || {});
         if (result.receipt && typeof ctx?.runId === "string") {
           const key = result.receipt.envelopeDigest || `${result.receipt.policyDigest}:${result.receipt.reason}`;
           if (loggedReceipts.get(ctx.runId) !== key) {

@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { memoryObservationBinding, memoryObservationCaptureOwner, profileBindingCounts, resolveMemoryObservationProjection, type MemoryObservationProjectionV1 } from "./projection.ts";
+import { memoryObservationBinding, memoryObservationCaptureOwner, resolveMemoryObservationProjection, type MemoryObservationProjectionV1 } from "./projection.ts";
 import { memoryWorkerHealth, memoryWorkerSnapshot, readWorkerRows, WORKER_STALE_AFTER_SECONDS, type WorkerStateRow } from "./worker-health.ts";
 import { renderDailyNoteEntry, validateDailyNoteObservation } from "./daily-note-applicator.ts";
 import { sha256 } from "./ledger.ts";
@@ -53,11 +53,8 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
     } else {
     projection = resolveMemoryObservationProjection({ workspace, workspaceId: config.workspace?.id, expectedPluginDigest: options.expectedPluginDigest as any });
     const observer = projection.bindings.filter(binding => memoryObservationCaptureOwner(projection!, binding.runtimeSessionKey, now) === "observer");
-    const profiles = profileBindingCounts(projection, now);
-    const total = projection.bindings.length + profiles.sessions;
-    const observed = observer.length + profiles.observed;
-    add("WD-MW-002", "info", `Validated ${projection.mode} projection; observer-owned bindings: ${observed}/${total}`, projectionPath);
-    if (projection.captureOwnership && total > 0 && observed === 0) add("WD-MW-003", "info", "Observer ownership is not yet effective; foreground capture remains authoritative", projectionPath);
+    add("WD-MW-002", "info", `Validated ${projection.mode} projection; observer-owned bindings: ${observer.length}/${projection.bindings.length}`, projectionPath);
+    if (projection.captureOwnership && observer.length === 0) add("WD-MW-003", "info", "Observer ownership is not yet effective; foreground capture remains authoritative", projectionPath);
     if (!options.expectedPluginDigest) add("WD-MW-004", "info", "Installed/loaded plugin digest not supplied; runtime producer identity unverified", projectionPath);
     }
   } catch { add("WD-MW-005", "error", "Memory Worker projection/configuration missing, invalid, or plugin digest mismatch", projectionPath); }

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const skill = join(import.meta.dir, "..");
@@ -94,4 +94,17 @@ describe("install-hooks mutation boundary", () => {
     expect(existsSync(join(hooks, "engram-kg-context-load", "handler.js"))).toBe(true);
     expect(readFileSync(join(hooks, "engram-daily-note", "handler.js"), "utf8")).toBe("engram-daily-note-current\n");
   });
+});
+
+test("hook installer uses the canonical build root regardless of caller cwd", () => {
+  const hooks = target();
+  const cwd = target();
+  const result = spawnSync(process.execPath, [installer, "--skill-dir", relative(cwd, skill),
+    "--hooks-dir", hooks, "--force"], { cwd, encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+  const source = join(skill, "hooks", "engram-rule-context-load", "handler.ts");
+  const built = spawnSync(process.execPath, ["--no-env-file", "build", source, "--target=node", "--format=esm"],
+    { cwd: skill, maxBuffer: 16 * 1024 * 1024 });
+  expect(built.status).toBe(0);
+  expect(readFileSync(join(hooks, "engram-rule-context-load", "handler.js"))).toEqual(built.stdout);
 });

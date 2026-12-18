@@ -142,3 +142,13 @@ test("pinned heartbeat ignores disabled legacy names and detects schedule/payloa
   expect(codes(auditHeartbeatScheduler(config, inventory))).toContain("WD-CRON-PAYLOAD-DRIFT");
   expect(codes(auditHeartbeatScheduler(config, normalizeCronInventory([{ id: "old", name: "heartbeat" }])))).toEqual(["WD-CRON-UNVERIFIED"]);
 });
+
+test("script payload visibility is informational while invalid worker entrypoints remain errors", () => {
+  const { projection, runtime, job } = fixture();
+  job.payload = { kind: "script", script: 'await exec({ command: "bun memory-observation-batch-worker.ts --workspace /private" })', timeoutSeconds: 300 };
+  let findings = auditMemoryWorkerRuntime(workspace, projection, runtime, { now });
+  expect(findings.find(f => f.code === "WD-MW-PAYLOAD-UNVERIFIED")?.level).toBe("info");
+  job.payload.script = 'await exec({ command: "bun unrelated.ts" })';
+  findings = auditMemoryWorkerRuntime(workspace, projection, runtime, { now });
+  expect(findings.find(f => f.code === "WD-MW-PAYLOAD")?.level).toBe("error");
+});

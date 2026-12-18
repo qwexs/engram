@@ -126,9 +126,9 @@ Example workflow:
 const SCRIPT_DIR = dirname(
   fileURLToPath(import.meta.url),
 );
-const SKILL_DIR = args['skill-dir']
+const SKILL_DIR = resolve(args['skill-dir']
   || process.env.ENGRAM_SKILL_DIR
-  || resolve(SCRIPT_DIR, '..');
+  || resolve(SCRIPT_DIR, '..'));
 const SOURCE_HOOKS = join(SKILL_DIR, 'hooks');
 
 const GATEWAY_HOOKS = args['hooks-dir'] || discoverOpenclawHooksDir();
@@ -315,12 +315,12 @@ if (args.build !== false) {
       builtBundles.set(name, tmpJs);
       continue;
     }
-    const r = spawnSync('bun', [
-      'build', ts,
+    const r = spawnSync(process.execPath, [
+      '--no-env-file', 'build', ts,
       '--target=node',
       '--format=esm',
       '--outfile', tmpJs,
-    ], { stdio: 'inherit' });
+    ], { stdio: 'inherit', cwd: SKILL_DIR });
     if (r.status !== 0) {
       console.error(`install-hooks: build ${ts} failed (exit ${r.status})`);
       try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}

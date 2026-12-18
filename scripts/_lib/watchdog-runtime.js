@@ -222,7 +222,7 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
       }
     } else {
       const target = argument(job, "--workspace");
-      if (target === null) add("WD-MW-PAYLOAD-UNVERIFIED", "warn", "Worker workspace target cannot be verified from structured command arguments", detail);
+      if (target === null) add("WD-MW-PAYLOAD-UNVERIFIED", job.payload?.kind === "script" ? "info" : "warn", "Worker workspace target cannot be verified from structured command arguments", detail);
       else if (target !== resolve(workspace)) add("WD-MW-PAYLOAD-WORKSPACE", "error", "Worker command targets another workspace", detail);
     }
     if (!Number.isFinite(job.payload?.timeoutSeconds) || job.payload.timeoutSeconds < budget)

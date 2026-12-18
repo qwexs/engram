@@ -1,5 +1,5 @@
 import { isProfileSession } from "../../src/domain-sessions.ts";
-import { confirmedProfile } from "../profile-session.ts";
+import { confirmedProfile, confirmedTopicInput, isTopicInput } from "../profile-session.ts";
 import { enrollSession } from "../../src/memory-observation/enroll-session.ts";
 import { parseAccountDirectKey } from "../../src/session-key.ts";
 import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../../src/memory-observation/peer-bindings.ts";
@@ -421,31 +421,36 @@ function workspaceAdapter(api: any, active: ActiveWorkspace) {
 // The source ID is local to Engram. The host transcript is never modified.
 async function completeProfileTurn(api: any, event: any, context: any, binding: MemoryObservationBindingV1) {
   try {
-    const profile = await confirmedProfile(api.runtime, event, context, "complete");
-    if (!profile?.turn || profile.profileId !== binding.gatewayProfileId || profile.routeRef !== binding.routeRef) return;
-    const { message, response } = profile.turn;
-    // Keep the routing reference out of the evidence sent to the evaluator.
-    const messageId = createHash("sha256").update(profile.turn.messageId).digest("hex");
+    const topic = binding.topicDomain ? await confirmedTopicInput(api.runtime, event, context, "complete") : undefined;
+    const profile = binding.gatewayProfileId ? await confirmedProfile(api.runtime, event, context, "complete") : undefined;
+    const verified = topic ?? profile;
+    const actorId = topic?.actorId ?? profile?.profileId;
+    if (!verified?.turn || !actorId) return;
+    const { message, response } = verified.turn;
+    const messageId = createHash("sha256").update(verified.turn.messageId).digest("hex");
     const { sessionKey, sessionId, runId } = context;
     const active = activeWorkspace(api, sessionKey);
-    if (!active || active.workspaceId !== profile.agentId || active.workspace !== profile.workspace) return;
+    if (!active || active.workspaceId !== verified.agentId || active.workspace !== verified.workspace) return;
     const live = memoryObservationBinding(active.projection, sessionKey);
-    if (live?.gatewayProfileId !== profile.profileId || live.routeRef !== profile.routeRef
+    if (!live || live.scopeId !== binding.scopeId) return;
+    if (topic) {
+      if (!live.topicDomain || live.topicDomain.domain !== binding.topicDomain?.domain) return;
+    } else if (!profile || live.gatewayProfileId !== profile.profileId || live.routeRef !== profile.routeRef
       || live.scopeId !== `domain:${profile.agentId}:${profile.domainName}`) return;
     if (generation.signal.aborted) return;
     const adapter = workspaceAdapter(api, active);
     const channel = "openclaw";
     const sourceId = "channel-user:v1:" + createHash("sha256")
-      .update(JSON.stringify([channel, profile.profileId, sessionKey, messageId])).digest("hex");
+      .update(JSON.stringify([channel, actorId, sessionKey, messageId])).digest("hex");
     const user = { ...message, idempotencyKey: sourceId,
-      __openclaw: { senderIsOwner: true, transport: { channel, messageId } } };
+      __openclaw: { senderIsOwner: !topic, senderId: actorId, transport: { channel, messageId } } };
     const run = { sessionKey, sessionId, runId, trigger: "user" };
     safe(api, "profile_turn", () => {
-      const received = adapter.captureMessageReceived({ messageId, senderId: profile.profileId,
-        timestamp: message.timestamp }, { sessionKey, channelId: channel });
+      const received = adapter.captureMessageReceived({ messageId, senderId: actorId,
+        timestamp: message.timestamp }, { sessionKey, channelId: channel }, topic?.actorId);
       if (received.status === "ignored") return received;
       adapter.adoptPersistedUser({ message: user }, { sessionKey });
-      adapter.attachRun({ currentUserMessageId: sourceId }, run);
+      adapter.attachRun({ currentUserMessageId: sourceId }, run, topic?.actorId);
       return adapter.completeAgentEnd({ success: true, runId, messages: [user, response] }, run);
     });
   } catch {
@@ -781,6 +786,7 @@ export default definePluginEntry({
     });
 
     const attach = (event: any, context: any) => {
+      if (isTopicInput(context)) return;
       try {
         const identity = resolveObservationAgentRunIdentity(event || {}, context || {});
         const adapter = adapterFor(api, identity.runtimeSessionKey, true);
@@ -813,10 +819,10 @@ export default definePluginEntry({
     }, { priority: 1 });
 
     api.on("agent_end", (event: any, context: any) => {
-      if (context?.sessionKey && context?.agentId && isProfileSession(context.sessionKey, context.agentId)) {
+      if (isTopicInput(context) || (context?.sessionKey && context?.agentId && isProfileSession(context.sessionKey, context.agentId))) {
         const active = activeWorkspace(api, context.sessionKey);
         const binding = active && memoryObservationBinding(active.projection, context.sessionKey);
-        if (binding?.gatewayProfileId) return completeProfileTurn(api, event, context, binding);
+        if (binding?.gatewayProfileId || (binding?.topicDomain && isTopicInput(context))) return completeProfileTurn(api, event, context, binding);
       }
       safe(api, "agent_end", () => {
         const identity = resolveObservationAgentRunIdentity(event || {}, context || {});

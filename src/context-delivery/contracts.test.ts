@@ -186,3 +186,9 @@ test("prompt permission supports either OpenClaw spelling without overriding a d
     expect(allowsPromptModification(hooks)).toBe(false);
   }
 });
+
+test("ordinary Telegram topics keep Telegram-only context delivery", () => {
+  const topic = { ...identity, sessionKey: "agent:main:telegram:group:-100123:topic:42" };
+  expect(resolveDeliveryScope(topic)?.kind).toBe("topic-thread");
+  expect(resolveDeliveryScope({ ...topic, channel: "webchat" })).toBeNull();
+});

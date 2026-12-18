@@ -338,3 +338,21 @@ cron execution failures and disable capture of new sources. Current evaluator,
 writer, QMD delivery and unknown/authorization/migration blockers still return
 nonzero. Queues, debt, source timestamps and retention remain unchanged; this
 classification is neither write-off nor proof of restoration.
+
+### Optional signed text in a Telegram topic
+
+Telegram-only installations need no author file. Existing topic bindings, Telegram sender attribution and delivery policy stay in effect. Updating a pinned observer binary still requires the normal code-only digest rebind for unchanged deployments.
+
+To trust an additional ingress, set Gateway environment variable `ENGRAM_TOPIC_AUTHORS_FILE` to an operator-controlled JSON file outside writable agent workspaces. Index it by exact canonical topic session key, for example:
+
+```json
+{
+  "agent:project:telegram:group:-100123:topic:42": {
+    "profileId": "gateway-profile-id",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
+    "actors": { "abcdefghijklmnop": "123456789" }
+  }
+}
+```
+
+Only map verified, bot-specific author references to Telegram user IDs. The trusted ingress enforces membership and signs UTF-8 JSON `["atlas:topic-input:v1",ref,nonce,sessionKey,sessionId,text]` with Ed25519. The run ID is `t1.ref.nonce.signature` with unpadded base64url fields (12, 12 and 64 bytes). Only direct, non-delivering webchat text from that Gateway profile qualifies. The plugins independently check persisted input before delivery and after successful completion. The evidence channel remains openclaw. Remove an entry to revoke it. This opt-in does not add a transport to generic recovery tools. Do not enable it during a code-only rebind.

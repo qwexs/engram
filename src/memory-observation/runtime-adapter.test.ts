@@ -300,6 +300,8 @@ describe("OpenClaw PR2 runtime adapter", () => {
       now: () => new Date("2026-08-24T19:35:00.000Z"), workspace: root,
       spoolRoot: join(root, "memory-state/memory-observation/v1/pre-admission"),
     });
+    expect(make().captureMessageReceived({ messageId: "other", senderId: "111" },
+      { sessionKey: topicKey, channelId: "openclaw" })).toEqual({ status: "ignored", reason: "transport_disabled" });
     for (const [index, actorId] of ["111", "222"].entries()) {
       const sourceId = "channel-user:v1:" + String(index + 1).repeat(64);
       const messageId = String(index + 1), runId = "group-run-" + index;

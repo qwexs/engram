@@ -48,6 +48,7 @@ export function allowsPromptModification(hooks: { allowPromptModification?: unkn
 }
 
 export type DeliveryHookIdentity = {
+  verifiedTopic?: boolean;
   runId: string;
   agentId: string;
   sessionKey: string;
@@ -185,7 +186,8 @@ export function resolveDeliveryScope(identity: DeliveryHookIdentity): CanonicalD
     return null;
   }
   if (scope.agentId !== identity.agentId) return null;
-  if (scope.kind !== "main" && identity.channel !== undefined && identity.channel !== "telegram") return null;
+  if (scope.kind !== "main" && identity.channel !== undefined && identity.channel !== "telegram"
+    && !(scope.kind === "topic-thread" && identity.channel === "webchat" && identity.verifiedTopic)) return null;
   if (scope.kind === "peer-direct") {
     if (scope.accountId !== undefined && identity.accountId !== undefined && scope.accountId !== identity.accountId) return null;
     if (identity.senderId !== undefined && identity.senderId !== scope.actorId) return null;

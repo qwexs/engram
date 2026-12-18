@@ -91,12 +91,13 @@ async function readPair(event: any, ctx: any, final: any, readFacts: typeof read
 export function isTopicInput(ctx: any) {
   return !!process.env.ENGRAM_TOPIC_AUTHORS_FILE && ctx?.channel === "webchat"
     && typeof ctx.runId === "string" && ctx.runId.startsWith("t1.")
-    && /^agent:[a-zA-Z0-9._-]+:telegram:group:-[1-9]\d*:topic:[1-9]\d*$/.test(ctx.sessionKey);
+    && /^agent:[a-zA-Z0-9._-]+:telegram:group:-[1-9]\d*(?::topic:[1-9]\d*)?$/.test(ctx.sessionKey);
 }
 
 // Only a trusted ingress can attest the individual behind a shared profile.
 // Re-read both the session and the operator's mapping at completion.
-export async function confirmedTopicInput(runtime: any, event: any, ctx: any, purpose: "deliver" | "complete") {
+export async function confirmedTopicInput(runtime: any, event: any, ctx: any, purpose: "deliver" | "complete",
+  readFacts = readTranscript) {
   if (!isTopicInput(ctx)) return;
   const { agentId, sessionKey, sessionId, workspaceDir, runId } = ctx;
   const ticket = /^t1\.([\w-]{16})\.([\w-]{16})\.([\w-]{86})$/.exec(runId);
@@ -106,7 +107,7 @@ export async function confirmedTopicInput(runtime: any, event: any, ctx: any, pu
     || ctx.turnTainted !== false || final?.sessionId !== sessionId || !final.entryId)) return;
   const workspace = realpathSync(workspaceDir);
   if (workspace !== realpathSync(runtime.agent.resolveAgentWorkspaceDir(runtime.config.current(), agentId))) return;
-  const pair = await readPair(event, ctx, final, readTranscript);
+  const pair = await readPair(event, ctx, final, readFacts);
   if (!pair || pair.origin.messageProvider !== "webchat" || pair.message.__openclaw.transport?.channel) return;
   const entry = await runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey, readConsistency: "latest" });
   if (entry?.sessionId !== sessionId || entry.incognito || entry.forkSource) return;

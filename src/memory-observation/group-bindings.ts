@@ -61,7 +61,16 @@ export function assertGroupHostRoutes(config: any, workspace: string, workspaceI
 }
 
 export function configuredGroupDirectBindings(config: any, workspace: string, workspaceId: string, names: string[]): MemoryObservationBindingV1[] {
-  if (!names.length || names.length > 20 || new Set(names).size !== names.length || workspaceId === "main") throw new Error("group rollout requires unique non-main domains");
+  if (workspaceId === "main") throw new Error("main requires additive group rollout");
+  return groupBindings(config, workspace, workspaceId, names);
+}
+
+export function configuredMainGroupBinding(config: any, workspace: string, name: string) {
+  return groupBindings(config, workspace, "main", [name])[0]!;
+}
+
+function groupBindings(config: any, workspace: string, workspaceId: string, names: string[]): MemoryObservationBindingV1[] {
+  if (!names.length || names.length > 20 || new Set(names).size !== names.length) throw new Error("group rollout requires unique domains");
   const registry = JSON.parse(readFileSync(join(workspace, "memory/domains/registry.json"), "utf8"));
   const scopeClass = workspaceId === "managers" ? "managers" : workspaceId === "company" ? "company" : "project";
   const bindings = names.map((domain): MemoryObservationBindingV1 => {

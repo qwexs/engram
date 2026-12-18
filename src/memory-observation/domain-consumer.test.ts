@@ -6,7 +6,7 @@ import { consumeTopicDomainReceipts, type DomainConsumerOptions } from "./domain
 import { BATCH_EVALUATOR_AUTHORITY, deriveBatchObservationId } from "./batch-observation.ts";
 import { DAILY_NOTE_APPLICATOR, renderDailyNoteEntry } from "./daily-note-applicator.ts";
 import { sha256 } from "./ledger.ts";
-import { configuredGroupDirectBindings } from "./group-bindings.ts";
+import { configuredGroupDirectBindings, configuredMainGroupBinding } from "./group-bindings.ts";
 import { configuredTopicBindings } from "./topic-bindings.ts";
 import { scanDomains, applyDomainWriteHandoff } from "../../scripts/domains-runner.js";
 import { refreshAutoDerivedStatus } from "../../scripts/heartbeat-runner.js";
@@ -29,9 +29,12 @@ function fixture(groupDirect = false, workspaceId = "project") {
     enabled: true, topics: { "2": { enabled: true, agentId: workspaceId } } } } } } };
   const groupConfig = { agents: config.agents, channels: { telegram: { groups: { "-100123": { enabled: true } } } },
     bindings: [{ type: "route", agentId: workspaceId, match: { channel: "telegram", peer: { kind: "group", id: "-100123" } } }] };
-  const bindings = groupDirect ? configuredGroupDirectBindings(groupConfig, workspace, workspaceId, ["smm"]) : configuredTopicBindings(config, workspace, workspaceId, ["smm"]), hash = sha256("policy");
+  const bindings = !groupDirect ? configuredTopicBindings(config, workspace, workspaceId, ["smm"])
+    : workspaceId === "main" ? [configuredMainGroupBinding(groupConfig, workspace, "smm")]
+    : configuredGroupDirectBindings(groupConfig, workspace, workspaceId, ["smm"]);
+  const hash = sha256("policy");
   const at = "2026-09-01T00:00:00.000Z", completedAt = "2026-09-07T10:30:00.000Z";
-  const p = { schema: workspaceId === "main" ? "engram.memory-observation-rollout.v6" : groupDirect ? "engram.memory-observation-rollout.v5" : "engram.memory-observation-rollout.v4", workspaceId, enabled: true, mode: "canary", bindings: workspaceId === "main" ? [{ runtimeSessionKey: "agent:main:*", scopeClass: "self", scopeId: "workspace:main", requireOwner: true, allowedChannels: ["telegram", "openclaw"] }, ...bindings] : bindings,
+  const p = { schema: workspaceId === "main" ? "engram.memory-observation-rollout.v6" : groupDirect ? "engram.memory-observation-rollout.v5" : "engram.memory-observation-rollout.v4", workspaceId, enabled: true, mode: "canary", bindings: workspaceId === "main" ? [{ runtimeSessionKey: groupDirect ? "agent:main:main" : "agent:main:*", scopeClass: "self", scopeId: "workspace:main", requireOwner: true, allowedChannels: ["telegram", "openclaw"] }, ...bindings] : bindings,
     pluginDigest: hash, inference: { provider: "openai", model: "openai/gpt-5.6-terra", evaluateAfter: at },
     evaluation: { mode: "batch-cron", policyDigest: hash, batch: { sourcePolicyDigest: hash, inactivityGapSeconds: 300, maxTurns: 8,
       maxEvidenceBytes: 262144, maxAgeSeconds: 900, maxInferenceCallsPerRun: 1, schedulerId: "group-worker" } },
@@ -71,8 +74,8 @@ function fixture(groupDirect = false, workspaceId = "project") {
 
 // Exercise the production resolver, not the qmdPreflight test seam: the pinned
 // registry can retain an aggregate that the effective workspace policy excludes.
-function pinnedQmdFixture(workspaceId: string, aggregateAllowed: boolean, exactAllowed = true) {
-  const f = fixture(false, workspaceId);
+function pinnedQmdFixture(workspaceId: string, aggregateAllowed: boolean, exactAllowed = true, groupDirect = false) {
+  const f = fixture(groupDirect, workspaceId);
   const index = f.workspace.split("/").pop()!;
   const indexPath = resolveNamedQmdIndexPath(index);
   put(indexPath, ""); roots.push(indexPath);
@@ -105,8 +108,8 @@ function pinnedQmdFixture(workspaceId: string, aggregateAllowed: boolean, exactA
   return { ...f, options, marked };
 }
 
-test("main v6 uses its exact domain without requiring a forbidden aggregate", async () => {
-  const f = pinnedQmdFixture("main", false);
+for (const direct of [false, true]) test(`main v6 uses its exact ${direct ? "group" : "topic"} domain without requiring a forbidden aggregate`, async () => {
+  const f = pinnedQmdFixture("main", false, true, direct);
   expect(await consumeTopicDomainReceipts(f.options)).toMatchObject({ status: "ok", applied: 1, indexedPending: 0 });
   expect(f.marked).toEqual([["domain-smm"]]);
   expect((await consumeTopicDomainReceipts(f.options)).applied).toBe(0);

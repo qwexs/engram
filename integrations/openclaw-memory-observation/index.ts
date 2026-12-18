@@ -421,7 +421,7 @@ function workspaceAdapter(api: any, active: ActiveWorkspace) {
 // The source ID is local to Engram. The host transcript is never modified.
 async function completeProfileTurn(api: any, event: any, context: any, binding: MemoryObservationBindingV1) {
   try {
-    const topic = binding.topicDomain ? await confirmedTopicInput(api.runtime, event, context, "complete") : undefined;
+    const topic = groupDomainOf(binding) ? await confirmedTopicInput(api.runtime, event, context, "complete") : undefined;
     const profile = binding.gatewayProfileId ? await confirmedProfile(api.runtime, event, context, "complete") : undefined;
     const verified = topic ?? profile;
     const actorId = topic?.actorId ?? profile?.profileId;
@@ -434,7 +434,7 @@ async function completeProfileTurn(api: any, event: any, context: any, binding: 
     const live = memoryObservationBinding(active.projection, sessionKey);
     if (!live || live.scopeId !== binding.scopeId) return;
     if (topic) {
-      if (!live.topicDomain || live.topicDomain.domain !== binding.topicDomain?.domain) return;
+      if (groupDomainOf(live)?.domain !== groupDomainOf(binding)?.domain) return;
     } else if (!profile || live.gatewayProfileId !== profile.profileId || live.routeRef !== profile.routeRef
       || live.scopeId !== `domain:${profile.agentId}:${profile.domainName}`) return;
     if (generation.signal.aborted) return;
@@ -770,10 +770,12 @@ export default definePluginEntry({
       // Cron prompts are persisted as user-shaped messages but do not represent
       // channel users and intentionally carry no transport/source-turn identity.
       if (isInternalCronWrite(event, context)) return;
-      // The dashboard has no inbound channel receipt. Verify the pair at agent_end.
-      if (context?.agentId && isProfileSession(context.sessionKey, context.agentId)
-        && event.message.__openclaw?.senderIdentity?.type === "profile"
-        && !event.message.__openclaw.transport?.channel) return;
+      // Web submissions have no inbound channel receipt. Verify the pair at agent_end.
+      const meta = event.message.__openclaw;
+      if (meta?.senderIdentity?.type === "profile" && !meta.transport?.channel
+        && ((context?.agentId && isProfileSession(context.sessionKey, context.agentId))
+          || isTopicInput({ sessionKey: context?.sessionKey, channel: meta.requesterOrigin?.messageProvider,
+            runId: event.message.idempotencyKey }))) return;
       safe(api, "before_message_write", () => {
         const identity = resolveObservationPersistedUserIdentity(event || {}, context || {});
         const adapter = adapterFor(api, identity.runtimeSessionKey, true);
@@ -822,7 +824,7 @@ export default definePluginEntry({
       if (isTopicInput(context) || (context?.sessionKey && context?.agentId && isProfileSession(context.sessionKey, context.agentId))) {
         const active = activeWorkspace(api, context.sessionKey);
         const binding = active && memoryObservationBinding(active.projection, context.sessionKey);
-        if (binding?.gatewayProfileId || (binding?.topicDomain && isTopicInput(context))) return completeProfileTurn(api, event, context, binding);
+        if (binding && (binding.gatewayProfileId || (groupDomainOf(binding) && isTopicInput(context)))) return completeProfileTurn(api, event, context, binding);
       }
       safe(api, "agent_end", () => {
         const identity = resolveObservationAgentRunIdentity(event || {}, context || {});

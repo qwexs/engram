@@ -356,3 +356,11 @@ To trust an additional ingress, set Gateway environment variable `ENGRAM_TOPIC_A
 ```
 
 Only map verified, bot-specific author references to Telegram user IDs. The trusted ingress enforces membership and signs UTF-8 JSON `["atlas:topic-input:v1",ref,nonce,sessionKey,sessionId,text]` with Ed25519. The run ID is `t1.ref.nonce.signature` with unpadded base64url fields (12, 12 and 64 bytes). Only direct, non-delivering webchat text from that Gateway profile qualifies. The plugins independently check persisted input before delivery and after successful completion. The evidence channel remains openclaw. Remove an entry to revoke it. This opt-in does not add a transport to generic recovery tools. Do not enable it during a code-only rebind.
+
+### Existing non-forum group on main
+
+The same optional author file accepts an exact group key such as `agent:main:telegram:group:-100123`. It grants no access to topics, other groups or unverified web messages. Preserve the existing `group-direct` domain and session. Configure context delivery separately for that key. Telegram-only hosts need no changes.
+
+To extend a batch Worker that already owns exactly `agent:main:main`, use `plan-batch-canary` with `--workspace`, `--add-group-domain <existing-slug>`, `--qmd-manifest`, `--approved-by` and `--approved-at`. The group must be explicitly enabled without topics and have one unambiguous Telegram group route to main. Provide the exact daily note collections and an owned, readable collection for the existing domain directory. The plan retains the owner binding, evaluation policy, scheduler and capture boundary. Review the plan before passing the same arguments and `--plan-digest` to `enable-batch-canary`. Keep this addition separate from an observer digest rebind or model transition.
+
+Verify author attribution, Worker receipts, QMD search and domain delivery independently. A session diary can contain a fact before it reaches the domain.

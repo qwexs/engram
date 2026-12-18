@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 import { withDailyNoteLock } from "../src/daily-note-lock.ts";
 import { assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
-import { configuredGroupDirectBindings } from "../src/memory-observation/group-bindings.ts";
-import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-observation/group-bindings.ts";
+import {
+  configuredGroupDirectBindings, configuredMainGroupBinding, assertGroupDomainRegistry, isGroupProjectionSchema, assertGroupHostRoutes,
+} from "../src/memory-observation/group-bindings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -27,6 +28,7 @@ import {
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4,
   MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5,
+  MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6, validExactMainBinding, MAX_WORKER_BINDINGS,
   assertProjectWorkspace, supportsExactBindingSet, projectSessionIndex, profileBindingCounts, PROJECT_SESSIONS_SCHEMA,
   resolveMemoryObservationProjection, memoryObservationProjectionPath, storedProjection,
   type MemoryObservationProjectionV1,
@@ -34,7 +36,7 @@ import {
 import { hasExactInferenceModelAuthorization } from "../src/memory-observation/inference-boundary.ts";
 import { deriveBatchEvaluationPolicyDigest } from "../src/memory-observation/batch-evaluation-policy.ts";
 import {
-  defineCanaryQmdRuntimeResolver,
+  defineCanaryQmdRuntimeResolver, domainQmdCollections,
   preflightCanaryQmdBinding, preflightProfileCollection, preflightDomainAddition,
   resolveCanaryQmdRuntimeBinding,
 } from "../src/memory-observation/qmd-binding-preflight.ts";
@@ -53,8 +55,9 @@ function args(argv: string[]): Record<string, string | boolean> {
   for (let index = 3; index < argv.length; index++) {
     const value = argv[index]!;
     if (!value.startsWith("--")) throw new Error(`unknown positional argument: ${value}`);
-    if (value === "--add-session-domain" && Object.hasOwn(output, "add-session-domain"))
-      throw new Error("add exactly one session domain");
+    if (["--add-session-domain", "--add-group-domain"].includes(value)
+      && ("add-session-domain" in output || "add-group-domain" in output))
+      throw new Error("add exactly one domain");
     const next = argv[index + 1];
     if (next && !next.startsWith("--")) { output[value.slice(2)] = next; index++; }
     else output[value.slice(2)] = true;
@@ -179,8 +182,10 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
       personalAuthorized = JSON.stringify(marker.bindings) === JSON.stringify([binding]);
     } catch { /* Missing or changed route is not activation authority. */ }
   }
+  const mainAuthorized = agentId === "main"
+    && !(marker?.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 && marker.bindings.some(b => b.groupDomain));
   return {
-    active: Boolean((agentId === "main" || personalAuthorized || topicAuthorized) && expectedModel
+    active: Boolean((mainAuthorized || personalAuthorized || topicAuthorized) && expectedModel
       && hasExactInferenceModelAuthorization(pluginLlmPolicy, expectedModel)),
     agentId,
     foregroundModel,
@@ -325,6 +330,7 @@ disable       Immediate local projection kill switch (--ack-rollback)
 Common:
   --workspace <absolute path>
   --session-key <full agent session key or agent:<id>:* for a v3 family canary>
+  --add-group-domain <slug>      extend exact main Worker by one group-direct (batch only; requires --qmd-manifest)
   --add-session-domain <slug>    extend active v8 by one shared-profile domain (batch only; requires --qmd-manifest)
   --plan-digest <digest>         confirm the reviewed addition on enable-batch-canary
   --session-domains <slug,...>   exact dev-project sessions from registry (batch only; requires --qmd-manifest)
@@ -346,7 +352,8 @@ const command = process.argv[2];
 if (!command || command === "help" || command === "--help") { help(); process.exit(command ? 0 : 1); }
 const batchCommandRequested = command === "plan-batch-canary" || command === "enable-batch-canary";
 const options = args(process.argv);
-const adding = options["add-session-domain"] !== undefined;
+const addingGroup = options["add-group-domain"] !== undefined;
+const adding = addingGroup || options["add-session-domain"] !== undefined;
 if ((adding && !batchCommandRequested) || (!adding && options["plan-digest"] !== undefined))
   throw new Error("domain addition requires a batch plan or activation");
 const repository = resolve(import.meta.dir, "..");
@@ -493,23 +500,52 @@ function checkActivation(projection: MemoryObservationProjectionV1) {
 // Extending the admission list must not re-date a live queue or derive a
 // different evaluator identity for jobs already admitted under this policy.
 function planAddition() {
-  const name = required(options, "add-session-domain");
+  const key = addingGroup ? "add-group-domain" : "add-session-domain";
+  const name = required(options, key);
   const approvedBy = required(options, "approved-by");
   const approvedAt = new Date(required(options, "approved-at")).toISOString();
-  const allowed = ["workspace", "add-session-domain", "qmd-manifest", "approved-by", "approved-at", "plan-digest"];
+  const allowed = ["workspace", key, "qmd-manifest", "approved-by", "approved-at", "plan-digest"];
   if (approvedBy.length > 300 || Object.keys(options).some(key => !allowed.includes(key) && !key.startsWith("ack-")))
     throw new Error("domain addition cannot replace existing policy or bindings");
   const current = storedProjection(resolveMemoryObservationProjection({ workspace, workspaceId, expectedPluginDigest: bundle.digest }));
   const previous = current.consumers?.dailyNote.qmdBinding;
-  if (current.schema !== PROJECT_SESSIONS_SCHEMA || !current.sessionDomains || !previous || !("resolver" in previous)
-    || ["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file)))) {
+  if (["execution-profiles.json", "model-transition.json"].some(file => existsSync(join(dirname(projectionPath), file))))
+    throw new Error("domain addition requires a dedicated Worker without transitions");
+  const context = resolveQmdContext({ value: workspace, source: "explicit" });
+  const resolver = defineCanaryQmdRuntimeResolver({ workspace, workspaceId,
+    manifestPath: required(options, "qmd-manifest"), context });
+  if (addingGroup) {
+    if (workspaceId !== "main" || (current.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2 && current.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6)
+      || !current.bindings.some(validExactMainBinding) || !current.captureOwnership || current.evaluation?.mode !== "batch-cron")
+      throw new Error("group addition requires an active exact main Worker");
+    const host = configuredTopicRoutes();
+    const group = configuredMainGroupBinding(host, workspace, name);
+    const unchanged = current.bindings.some(b => b.groupDomain?.domain === name);
+    const bindings = unchanged ? current.bindings : [...current.bindings, group];
+    if (bindings.length > MAX_WORKER_BINDINGS) throw new Error("too many Worker bindings");
+    assertGroupHostRoutes(host, workspace, workspaceId, bindings.filter(b => b.groupDomain));
+    const daily = current.consumers!.dailyNote;
+    for (const binding of bindings) {
+      const session = { workspace, runtimeSessionKey: binding.runtimeSessionKey, timezone: daily.timezone, destinationAt: daily.applyAfter, context };
+      const next = resolveCanaryQmdRuntimeBinding({ ...session, resolver });
+      if (binding.groupDomain) domainQmdCollections(workspace, workspaceId, binding.groupDomain.domain, resolver, context);
+      if (previous && current.bindings.includes(binding)) {
+        const old = "resolver" in previous ? resolveCanaryQmdRuntimeBinding({ ...session, resolver: previous }) : previous;
+        if (next.collection !== old.collection) throw new Error("existing QMD collection changed");
+      }
+    }
+    if (unchanged && JSON.stringify(resolver) !== JSON.stringify(previous)) throw new Error("existing group uses a different QMD snapshot");
+    const projection: MemoryObservationProjectionV1 = unchanged ? current : {
+      ...current, schema: MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6, approvedBy, approvedAt, bindings,
+      consumers: { dailyNote: { ...daily, qmdBinding: resolver } },
+    };
+    return { projection, unchanged, planDigest: additionDigest(projection, unchanged) };
+  }
+  if (current.schema !== PROJECT_SESSIONS_SCHEMA || !current.sessionDomains || !previous || !("resolver" in previous)) {
     throw new Error("domain addition requires an active dedicated v8 Worker");
   }
   const unchanged = current.sessionDomains.includes(name);
   const names = unchanged ? current.sessionDomains : [...current.sessionDomains, name].sort();
-  const context = resolveQmdContext({ value: workspace, source: "explicit" });
-  const resolver = defineCanaryQmdRuntimeResolver({ workspace, workspaceId,
-    manifestPath: required(options, "qmd-manifest"), context });
   preflightDomainAddition({ workspace, workspaceId, domainName: name, names, previous, resolver, context });
   if (unchanged && JSON.stringify(resolver) !== JSON.stringify(previous))
     throw new Error("existing domain uses a different QMD snapshot");
@@ -522,6 +558,10 @@ function planAddition() {
 
 // Pin assignments, not the growing list of chats. A retry works after the first session.
 function additionDigest(projection: MemoryObservationProjectionV1, unchanged: boolean) {
+  if (addingGroup) {
+    assertGroupDomainRegistry(workspace, workspaceId, projection.bindings.filter(b => b.groupDomain));
+    return "sha256:" + createHash("sha256").update(JSON.stringify([options["add-group-domain"], projection, unchanged])).digest("hex");
+  }
   const name = required(options, "add-session-domain");
   const names = projection.sessionDomains!;
   const index = projectSessionIndex(workspace, workspaceId, names);

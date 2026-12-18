@@ -204,6 +204,23 @@ function readPinnedManifest(
   return { manifest: manifest as QmdRegistryManifestInput, workspaceRegistryDigest };
 }
 
+// Use the same exact domain when planning a group and publishing its effects.
+// A historical aggregate is optional and cannot expand the workspace's access.
+export function domainQmdCollections(workspace: string, workspaceId: string, domain: string,
+  resolver: MemoryObservationQmdResolverV1, context: QmdContextLike): string[] {
+  const { manifest } = readPinnedManifest(workspace, workspaceId, resolver);
+  const registry = "registry" in manifest ? manifest.registry : manifest;
+  const root = join(workspace, "memory/domains");
+  const owned = registry.collections.filter(c => c.owner === workspaceId);
+  const exact = owned.filter(c => c.path === join(root, domain));
+  if (exact.length !== 1) fail("domain requires one exact owned QMD collection");
+  const authorized = (name: string) => context.policy.ownedCollections.includes(name)
+    && context.policy.readableCollections.includes(name);
+  if (!authorized(exact[0]!.name)) fail("domain collection is not owned/readable");
+  const aggregates = owned.filter(c => c.path === root && authorized(c.name));
+  return [exact[0]!.name, ...aggregates.map(c => c.name)].sort();
+}
+
 export function defineCanaryQmdRuntimeResolver(input: {
   workspace: string;
   workspaceId: string;

@@ -187,7 +187,7 @@ export function resolveDeliveryScope(identity: DeliveryHookIdentity): CanonicalD
   }
   if (scope.agentId !== identity.agentId) return null;
   if (scope.kind !== "main" && identity.channel !== undefined && identity.channel !== "telegram"
-    && !(scope.kind === "topic-thread" && identity.channel === "webchat" && identity.verifiedTopic)) return null;
+    && !((scope.kind === "topic-thread" || scope.kind === "group-direct") && identity.channel === "webchat" && identity.verifiedTopic)) return null;
   if (scope.kind === "peer-direct") {
     if (scope.accountId !== undefined && identity.accountId !== undefined && scope.accountId !== identity.accountId) return null;
     if (identity.senderId !== undefined && identity.senderId !== scope.actorId) return null;

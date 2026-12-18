@@ -27,7 +27,9 @@ async function hostFixture() {
     + `if(args[0]==="plugins"&&args[1]==="inspect")console.log(JSON.stringify({plugin:{source:${JSON.stringify(plugin)},enabled:true,status:"loaded"},diagnostics:[]}));\n`
     + `else if(args[0]==="config"&&args[1]==="get"&&args[2]==="agents.entries.main.model")console.log(JSON.stringify(${JSON.stringify(model)}));\n`
     + `else if(args[0]==="config"&&args[1]==="get"&&args[2]==="plugins.entries.engram-memory-observation.llm")console.log(JSON.stringify({allowModelOverride:true,allowedModels:[${JSON.stringify(model)}]}));\n`
-    + `else if(args[2]==="agents.entries")console.log(JSON.stringify({team:{workspace:${JSON.stringify(workspace)}}}));\n`
+    + `else if(args[2]==="agents.entries")console.log(JSON.stringify({team:{workspace:${JSON.stringify(workspace)}},main:{workspace:${JSON.stringify(workspace)}}}));\n`
+    + `else if(args[2]==="bindings")console.log(JSON.stringify([{type:"route",agentId:"main",match:{channel:"telegram",peer:{kind:"group",id:"-100123"}}}]));\n`
+    + `else if(args[2]==="channels.telegram.groups")console.log(JSON.stringify({"-100123":{enabled:!process.env.FIXTURE_NO_GROUP}}));\n`
     + `else if(args[0]==="infer"){const sources=JSON.parse(args.at(-1)).task.sources;
        const text=JSON.stringify({schema:"engram.memory-batch-shadow-output.v1",groups:[{groupId:"one",decision:"skip",
          sourceRefs:sources.map(s=>s.sourceRef.traceId),reason:"social_noise"}]});
@@ -37,7 +39,7 @@ async function hostFixture() {
   const common = ["--workspace", workspace, "--session-key", "agent:main:telegram:direct:123", "--scope-id", "telegram:123",
     "--approved-by", "operator", "--approved-at", "2026-10-01T00:00:00.000Z", "--effective-after", "2026-10-01T00:00:00.000Z",
     "--inference-model", model, "--max-inference-calls", "1", "--scheduler-id", "fixture"];
-  const env = { ...process.env, PATH: bin + ":" + process.env.PATH, XDG_CACHE_HOME: join(workspace, "cache"), TMPDIR: workspace };
+  const env: Record<string, string | undefined> = { ...process.env, PATH: bin + ":" + process.env.PATH, XDG_CACHE_HOME: join(workspace, "cache"), TMPDIR: workspace };
   const run = (command: string, flags = common) => Bun.spawnSync([process.execPath, join(repository, "scripts/memory-observation-rollout.ts"), command, ...flags,
     ...(command.startsWith("enable") ? ["--ack-loaded-plugin-readback", "--ack-canary", "--ack-foreground-offload",
       "--ack-decision-sidecars", "--ack-batch-cron", "--ack-immediate-evaluator-off", "--ack-kill-switch"] : [])],
@@ -180,3 +182,58 @@ test("extend a shared v8 Worker without losing queued work or approving stale as
   expect(ledger.listQueue()).toHaveLength(2);
   for (const item of ledger.listQueue()) expect(item).toMatchObject({ status: "terminal", reasonCode: "semantic_batch_skip" });
 }, 30000);
+
+test("add one group to v2 exact main without widening the owner or replacing the evaluation policy", async () => {
+  const { workspace, run, env } = await hostFixture();
+  const file = (name: string) => join(workspace, name);
+  const marker = file("memory-state/memory-observation/projection.json");
+  const success = (result: ReturnType<typeof run>) => {
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString());
+  };
+  const manifest = file("qmd.json"), collections = ["main-memory", "group-memory", "domain-general"];
+  put(file("engram.json"), { workspace: { id: "main" }, qmd: { index: "lab", collections } });
+  put(file("memory/domains/registry.json"), { domains: { general: { type: "group-direct", group: { chatId: "-100123" } } } });
+  mkdirSync(file("memory/domains/general"));
+  put(file("cache/qmd/lab.sqlite"), {});
+  const paths = ["main", "telegram-group--100123"].map(key => file("memory/agent-main/" + key));
+  paths.push(file("memory/domains/general"));
+  for (const path of paths) mkdirSync(path, {recursive:true});
+  put(manifest, { schema: "engram.qmd.global-registry.v1", index: { name: "lab" },
+    workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: collections }],
+    collections: collections.map((name, i) => ({ name, path: paths[i], owner: "main", mask: i === 2 ? "**/*.md" : "*.md" })) });
+  const base = ["--workspace", workspace, "--approved-by", "operator", "--qmd-manifest", manifest];
+  const owner = "agent:main:main", group = "agent:main:telegram:group:-100123";
+  success(run("enable-batch-canary", [...base, "--session-key", owner, "--scope-id", "workspace:main",
+    "--approved-at", "2026-10-01T00:00:00Z", "--inference-model", "openai/gpt-6-luna", "--scheduler-id", "fixture",
+    "--max-inference-calls", "1", "--qmd-collection", collections[0]!]));
+  const before = JSON.parse(readFileSync(marker, "utf8"));
+  const flags = [...base, "--add-group-domain", "general", "--approved-at", "2026-10-02T00:00:00Z"];
+  const plan = () => success(run("plan-batch-canary", flags));
+  const activate = (digest: string) => run("enable-batch-canary", [...flags, "--plan-digest", digest]);
+  const registry = JSON.parse(readFileSync(manifest, "utf8"));
+  put(manifest, { ...registry, collections: registry.collections.slice(0, 2),
+    workspaces: [{ ...registry.workspaces[0], readableCollections: collections.slice(0, 2) }] });
+  expect(run("plan-batch-canary", flags).stderr.toString()).toContain("one exact owned QMD collection");
+  put(manifest, registry);
+  const { planDigest } = plan();
+  env.FIXTURE_NO_GROUP = "1";
+  expect(activate(planDigest).exitCode).not.toBe(0);
+  delete env.FIXTURE_NO_GROUP;
+  put(marker, { ...before, bindings: [{ ...before.bindings[0], allowedChannels: ["openclaw"] }] });
+  expect(activate(planDigest).exitCode).not.toBe(0);
+  put(marker, before);
+  success(activate(planDigest));
+  const current = resolveMemoryObservationProjection({workspace, workspaceId:"main"});
+  expect(current.bindings[0]).toEqual(before.bindings[0]);
+  expect(current.evaluation).toEqual(before.evaluation);
+  expect(current.captureOwnership).toEqual(before.captureOwnership);
+  expect(memoryObservationBinding(current, group)?.scopeId).toBe("domain:main:general");
+  expect(memoryObservationBinding(current, group + ":topic:1")).toBeNull();
+  expect(memoryObservationBinding(current, "agent:main:telegram:direct:12")).toBeNull();
+  expect(plan().unchanged).toBe(true);
+  for (const change of [{ requireOwner: false }, { runtimeSessionKey: "agent:main:*", allowedChannels: ["telegram", "openclaw"] }]) {
+    put(marker, { ...current, bindings: [{ ...current.bindings[0], ...change }, current.bindings[1]] });
+    expect(() => resolveMemoryObservationProjection({ workspace, workspaceId: "main" })).toThrow();
+  }
+});

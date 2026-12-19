@@ -24,3 +24,15 @@ test("both evaluator paths retain transfer criteria even with custom boundaries"
   expect(v3).toContain('disposition="ignored", ignoreReason="not_reusable"');
   expect(v3).toContain("actions=[]");
 });
+
+test("a single objective defect can inform method but not grant standing authority", () => {
+  const input = { contextSnapshot: {}, expected };
+  for (const prompt of [buildRethinkProposalPrompt(input), buildRethinkProposalPromptV3({
+    ...input, expected: { ...expected, candidateRevisions: { [sha256Digest("failure")]: 1 } },
+  })]) {
+    const policy = prompt.split("Immutable context snapshot")[0];
+    for (const term of ["For user preferences", "one evidenced failure", "objective defect",
+      "repeatable check", "agent suggestion alone is not evidence", "Never infer permissions",
+      "wrong annual total", "one cover color"]) expect(policy).toContain(term);
+  }
+});

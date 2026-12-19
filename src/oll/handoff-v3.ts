@@ -307,7 +307,7 @@ export function buildRethinkProposalPromptV3(input: {
       "never propose AGENTS.md, SOUL.md, skill, source-code, infrastructure, experiment, rethink2, or autoresearch changes",
     ]).map((line) => `- ${line}`),
     RULE_TRANSFER_POLICY,
-    'For one-off edits, project facts or unsupported generalizations use disposition="ignored", ignoreReason="not_reusable" and a specific rationale. No action may cite them. Reserve deferred for a concrete open question with evidence expected. Even with actions=[] include every candidate disposition.',
+    'For task-only edits without a supported method check, project facts or unsupported generalizations use disposition="ignored", ignoreReason="not_reusable" and a specific rationale. No action may cite them. Reserve deferred for a concrete open question with evidence expected. Even with actions=[] include every candidate disposition.',
     "Every actionId and handoffDigest must follow the JCS/SHA-256 contract. Unknown fields are rejected.",
     ...helper,
     `Immutable context snapshot (JCS): ${canonicalizeJcs(input.contextSnapshot)}`,

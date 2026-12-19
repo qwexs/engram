@@ -112,8 +112,17 @@ parse human output for repairs; it treats non-zero exit as a core error.
 
 - `WD-HOOK-000` — hook drift check skipped because source/runtime hooks directory could not be found.
 - `WD-HOOK-001` — Engram source hook exists but runtime hook is missing or not built; run `install-hooks.js --force` and restart OpenClaw.
-- `WD-HOOK-002` — runtime `handler.js` appears older than source `handler.ts`; reinstall hooks and restart OpenClaw.
+- `WD-HOOK-002` — runtime `handler.js` differs from a local rebuild with the current Bun version. Verify the source revision and build toolchain before reinstalling. The check builds in memory from the canonical skill root and never executes the hook.
 - `WD-HOOK-003` — runtime hook is missing `HOOK.md`.
+- `WD-HOOK-005` — canonical hook bytes could not be rebuilt or read for verification.
+- `WD-HOOK-006` — runtime `HOOK.md` differs from source or could not be read.
+
+`WD-CRON-006` is informational when a valid, effective batch observer owns
+selected partitions and the legacy heartbeat has no declared identity. Memory
+Worker scheduling is audited separately. An incomplete heartbeat pin retains a
+warning. `WD-MW-PAYLOAD-UNVERIFIED` remains informational for legacy script
+payloads whose workspace argument cannot be verified without interpreting code;
+wrong entrypoints, disabled jobs and observed execution failures remain visible.
 
 ### Observed Telegram topic routing
 

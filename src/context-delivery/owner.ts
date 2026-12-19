@@ -79,7 +79,7 @@ export class ContextDeliveryOwner {
     if (!isAbsolute(dependencies.stateRoot)) throw new Error("Engram state root must be absolute");
   }
 
-  prepare(_event: HookEvent, ctx: HookContext, verifiedProfileId?: string, verifiedRouteRef?: string): ContextDeliveryOwnerResult {
+  prepare(_event: HookEvent, ctx: HookContext, verifiedProfileId?: string, verifiedRouteRef?: string, verifiedTopic = false): ContextDeliveryOwnerResult {
     if (ctx.trigger !== undefined && ctx.trigger !== "user") return { context: null, receipt: null };
     const runId = stringField(ctx.runId);
     const agentId = stringField(ctx.agentId);
@@ -90,6 +90,7 @@ export class ContextDeliveryOwner {
     const workspace = realpathSync(resolve(workspaceValue));
     const expectedWorkspace = realpathSync(resolve(this.dependencies.resolveAgentWorkspaceDir(agentId)));
     const identity: DeliveryHookIdentity = {
+      verifiedTopic,
       runId,
       agentId,
       sessionKey,
@@ -115,7 +116,7 @@ export class ContextDeliveryOwner {
       domainName = null;
     }
 
-    if (scope.kind === "domain-session" && !domainName) return { context: null, receipt: null };
+    if ((scope.kind === "domain-session" || verifiedTopic) && !domainName) return { context: null, receipt: null };
 
     let personSubjects: string[] = [];
     try {

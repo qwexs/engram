@@ -10,7 +10,7 @@ import { withDailyNoteLock } from "../daily-note-lock.ts";
 import { splitCanonicalSessionKey } from "../session-key.ts";
 import { markWorkspaceQmdDirty } from "../qmd/maintenance-integration.ts";
 import { resolveQmdContext } from "../qmd/context.ts";
-import { resolveCanaryQmdRuntimeBinding } from "./qmd-binding-preflight.ts";
+import { resolveCanaryQmdRuntimeBinding, domainQmdCollections } from "./qmd-binding-preflight.ts";
 import { memoryObservationBinding, resolveMemoryObservationProjection, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 } from "./projection.ts";
 import {validateReadableBatchObservation as validateBatchObservation, renderContextualBatch, CONTEXTUAL_BATCH_SCHEMA, type ReadableBatchObservation as BatchObservationV1} from "./contextual-batch-observation.ts";
 import { DAILY_NOTE_APPLICATOR, renderDailyNoteEntry, type MemoryApplyReceiptV1 } from "./daily-note-applicator.ts";
@@ -72,25 +72,13 @@ async function consumeLocked(options: DomainConsumerOptions) {
   const initial = projection();
   if (!isGroupProjectionSchema(initial.schema)) return { status: "not-applicable", applied: 0, indexedPending: 0 };
   function qmdForRoute(route: Pick<BatchObservationV1, "scope" | "sourceCompletedAt">, domain: string, active: typeof initial) {
-    const domainDir = join(workspace, "memory/domains", domain);
     return options.qmdPreflight ? options.qmdPreflight(route as BatchObservationV1, domain) : (() => {
       const context = resolveQmdContext({ value: workspace, source: "explicit" });
       const resolver = active.consumers!.dailyNote.qmdBinding!;
       if (!("resolver" in resolver)) throw new Error("domain consumer requires pinned QMD resolver");
       resolveCanaryQmdRuntimeBinding({ workspace, runtimeSessionKey: route.scope.runtimeSessionKey,
         timezone: active.consumers!.dailyNote.timezone, destinationAt: route.sourceCompletedAt, resolver, context });
-      const manifest = json(resolver.manifestPath), registry = manifest.registry ?? manifest;
-      const exact = registry.collections.filter((c: any) => c.owner === options.workspaceId && c.path === domainDir);
-      if (exact.length !== 1) throw new Error("domain requires one exact owned QMD collection");
-      const authorized = (name: string) => context.policy.ownedCollections.includes(name)
-        && context.policy.readableCollections.includes(name);
-      // The exact domain is mandatory. A historical cross-domain aggregate is
-      // only an additional index effect where current policy still permits it;
-      // its registry presence cannot expand access or block an isolated domain.
-      if (!authorized(exact[0].name)) throw new Error("domain collection is not owned/readable");
-      const aggregates = registry.collections.filter((c: any) => c.owner === options.workspaceId
-        && c.path === join(workspace, "memory/domains") && authorized(c.name));
-      const collections = [exact[0].name, ...aggregates.map((c: any) => c.name)].sort();
+      const collections = domainQmdCollections(workspace, options.workspaceId, domain, resolver, context);
       return { indexKey: context.physicalIndex.key, collections };
     })();
   }

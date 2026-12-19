@@ -20,6 +20,7 @@ import { legacyOllAdmissionState, loadEngramConfig } from "../config.js";
 import { DEPRECATED_HEARTBEAT_KEYS, LEGACY_OLL_PHASES } from "../../src/oll/legacy-migration.ts";
 import { listQmdCollections, readQmdCapabilities } from "./qmd-provision.js";
 import { observerOwnsDailyCapture } from "./observer-daily-ownership.ts";
+import { resolveMemoryObservationProjection } from "../../src/memory-observation/projection.ts";
 import { auditHeartbeatScheduler, auditMemoryWorkerRuntime, auditMissingWorkerProjection, collectWatchdogRuntime } from "./watchdog-runtime.js";
 import { auditQmdScheduler, auditWorkshopReviews } from "./qmd-scheduler-watchdog.js";
 import { auditKgV3 } from "../../src/kg-v3/watchdog.ts";
@@ -1240,12 +1241,24 @@ function checkKg(workspace, findings) {
   }
 }
 
-function checkCronConfig(workspace, engram, findings) {
+function checkCronConfig(workspace, engram, findings, options = {}) {
   if (!engram?.cron?.expectedJobName && !engram?.cron?.expectedJobId) {
+    let observerOwned = false;
+    if (!engram.cron?.expectedSchedule && !engram.cron?.expectedPayloadSha256) {
+      try {
+        const projection = resolveMemoryObservationProjection({ workspace, workspaceId: engram.workspace?.id });
+        observerOwned = projection.enabled === true && projection.mode === "canary"
+          && projection.evaluation?.mode === "batch-cron" && !!projection.evaluation.batch?.schedulerId
+          && projection.captureOwnership?.owner === "observer"
+          && Date.parse(projection.captureOwnership.effectiveAfter) <= (options.now ?? new Date()).getTime();
+      } catch { /* Invalid or absent ownership retains the warning. */ }
+    }
     findings.push(makeFinding({
       code: "WD-CRON-006",
-      level: "warn",
-      message: "engram.json has no cron.expectedJobId/expectedJobName; cron drift checks are limited/disabled",
+      level: observerOwned ? "info" : "warn",
+      message: observerOwned
+        ? "Legacy heartbeat identity is unset; observer owns selected partitions and Memory Worker scheduling is checked separately"
+        : "engram.json has no cron.expectedJobId/expectedJobName; cron drift checks are limited/disabled",
       path: "engram.json",
     }));
   }
@@ -1631,18 +1644,30 @@ function checkHooks(workspace, findings, options = {}) {
       continue;
     }
     try {
-      const sourceMtime = statSync(sourceHandler).mtimeMs;
-      const runtimeMtime = statSync(runtimeHandler).mtimeMs;
-      if (runtimeMtime + 1000 < sourceMtime) {
+      const build = spawnSync(process.execPath, [
+        "--no-env-file", "build", sourceHandler, "--target=node", "--format=esm",
+      ], { cwd: SKILL_DIR, timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+      if (build.status !== 0 || !build.stdout?.length) {
         findings.push(makeFinding({
-          code: "WD-HOOK-002",
-          level: "warn",
-          message: `Engram runtime hook appears older than source; reinstall hooks: ${name}`,
+          code: "WD-HOOK-005", level: "warn",
+          message: `Canonical hook build could not be verified: ${name}`,
+          path: runtimeHandler,
+        }));
+      } else if (!readFileSync(runtimeHandler).equals(build.stdout)) {
+        findings.push(makeFinding({
+          code: "WD-HOOK-002", level: "warn",
+          message: `Engram runtime hook differs from a local Bun ${Bun.version} rebuild; verify build provenance: ${name}`,
           path: runtimeHandler,
           details: { sourceHook: sourceHandler, runtimeHooksDir },
         }));
       }
-    } catch {}
+    } catch {
+      findings.push(makeFinding({
+        code: "WD-HOOK-005", level: "warn",
+        message: `Canonical hook build could not be verified: ${name}`,
+        path: runtimeHandler,
+      }));
+    }
     if (!existsSync(runtimeHookMd)) {
       findings.push(makeFinding({
         code: "WD-HOOK-003",
@@ -1651,6 +1676,23 @@ function checkHooks(workspace, findings, options = {}) {
         path: runtimeHookMd,
         details: { runtimeHooksDir },
       }));
+    }
+    if (existsSync(runtimeHookMd)) {
+      try {
+        if (!readFileSync(runtimeHookMd).equals(readFileSync(join(sourceHooksDir, name, "HOOK.md")))) {
+          findings.push(makeFinding({
+            code: "WD-HOOK-006", level: "warn",
+            message: `Engram runtime hook metadata differs from source: ${name}`,
+            path: runtimeHookMd,
+          }));
+        }
+      } catch {
+        findings.push(makeFinding({
+          code: "WD-HOOK-006", level: "warn",
+          message: `Engram runtime hook metadata could not be verified: ${name}`,
+          path: runtimeHookMd,
+        }));
+      }
     }
     if (name === "engram-kg-context-load") {
       try {
@@ -1822,7 +1864,7 @@ export function auditWorkspace(workspaceInput, options = {}) {
   }
   checkQmdMaintenanceCollections(workspace, registry, engram, findings);
   if (options.hooks !== false) checkHooks(workspace, findings, options);
-  checkCronConfig(workspace, engram, findings);
+  checkCronConfig(workspace, engram, findings, options);
   // Live cron inspection is opt-in at the library boundary. The watchdog CLI
   // enables it explicitly; synthetic callers remain deterministic and do not
   // pay an unrelated OpenClaw subprocess on every workspace assertion.

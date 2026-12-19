@@ -186,3 +186,16 @@ test("prompt permission supports either OpenClaw spelling without overriding a d
     expect(allowsPromptModification(hooks)).toBe(false);
   }
 });
+
+test("only verified web turns can share a Telegram group or topic domain", () => {
+  const group = { ...identity, sessionKey: "agent:main:telegram:group:-100123", chatId: "-100123" };
+  const topic = { ...group, sessionKey: group.sessionKey + ":topic:42" };
+  for (const target of [group, topic]) {
+    const kind = target === group ? "group-direct" : "topic-thread";
+    expect(resolveDeliveryScope(target)?.kind).toBe(kind);
+    expect(resolveDeliveryScope({ ...target, channel: "webchat" })).toBeNull();
+    expect(resolveDeliveryScope({ ...target, channel: "webchat", verifiedTopic: true })?.kind).toBe(kind);
+  }
+  expect(resolveDeliveryScope({ ...identity, channel: "webchat", verifiedTopic: true })).toBeNull();
+  expect(resolveDeliveryScope({ ...group, channel: "webchat", verifiedTopic: true, chatId: "-100124" })).toBeNull();
+});

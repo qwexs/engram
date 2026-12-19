@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isProfileSession, readSessionDomains, validGatewayProfile } from "../src/domain-sessions.ts";
@@ -6,11 +6,7 @@ import { isProfileSession, readSessionDomains, validGatewayProfile } from "../sr
 // Both plugins verify independently. Neither a client-supplied profile nor an
 // already bound session key proves who is sending this particular message.
 export async function confirmedProfile(runtime: any, event: any, ctx: any, purpose: "enroll" | "deliver" | "complete",
-  readFacts = async (target: any, query: any) => {
-    const sdk = await import("openclaw/plugin-sdk/session-transcript-runtime");
-    // OpenClaw serializes indexed reads with transcript updates. Never append or rewrite here.
-    return sdk.withSessionTranscriptWrite(target, (storage: any) => storage.readMessageFacts(query));
-  }) {
+  readFacts = readTranscript) {
   const { agentId, sessionKey, sessionId, workspaceDir, runId } = ctx;
   if (ctx.trigger !== "user" || ctx.incognito || !sessionId || typeof runId !== "string" || !runId
     || !isProfileSession(sessionKey, agentId)) return;
@@ -36,7 +32,31 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
   if (!domain || domain.routeRef !== routeRef) return;
   if (JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8")).workspace?.id !== agentId) return;
 
-  // The host persists this exact user key on dashboard runs. An explicit
+  const pair = await readPair(event, ctx, final, readFacts);
+  if (!pair) return;
+  const { sender, messageId, message, response } = pair;
+  if (domain.gatewayProfileId !== sender.id) return;
+
+  // Read ownership last, including explicit transfers after creation.
+  const entry = await runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey, readConsistency: "latest" });
+  const creator = entry?.createdActor;
+  const owner = entry?.owner === undefined ? creator : entry.owner?.actor;
+  if (entry?.sessionId !== sessionId || entry.incognito || entry.forkSource || entry.createdVia !== "operator" || entry.chatType !== "direct"
+    || creator?.source !== "profile" || creator.type !== "human" || creator.delegatedBy || creator.id !== sender.id
+    || owner?.type !== "human" || owner.id !== sender.id || owner.delegatedBy) return;
+  return { workspace, agentId, sessionKey, domainName, profileId: sender.id,
+    routeRef,
+    ...(final ? { turn: { messageId, message, response } } : {}) };
+}
+
+async function readTranscript(target: any, query: any) {
+  const sdk = await import("openclaw/plugin-sdk/session-transcript-runtime");
+  return sdk.withSessionTranscriptWrite(target, (storage: any) => storage.readMessageFacts(query));
+}
+
+async function readPair(event: any, ctx: any, final: any, readFacts: typeof readTranscript) {
+  const { agentId, sessionKey, sessionId, runId } = ctx;
+  // The host persists this exact user key on chat.send runs. An explicit
   // currentUserMessageId must agree with the key or the SDK entry anchor.
   const current = event.currentUserMessageId;
   if (current !== undefined && (typeof current !== "string" || !current)) return;
@@ -65,16 +85,44 @@ export async function confirmedProfile(runtime: any, event: any, ctx: any, purpo
   if (message?.provenance?.kind !== "external_user" || sender?.type !== "profile" || !validGatewayProfile(sender.id)
     || origin?.operatorProfileId !== sender.id || origin.sessionKey !== sessionKey || origin.chatType !== "direct"
     || origin.delegatedCreatorProfileId !== undefined) return;
-  if (domain.gatewayProfileId !== sender.id) return;
+  return { messageId, message, response, sender, origin };
+}
 
-  // Read ownership last, including explicit transfers after creation.
+export function isTopicInput(ctx: any) {
+  return !!process.env.ENGRAM_TOPIC_AUTHORS_FILE && ctx?.channel === "webchat"
+    && typeof ctx.runId === "string" && ctx.runId.startsWith("t1.")
+    && /^agent:[a-zA-Z0-9._-]+:telegram:group:-[1-9]\d*(?::topic:[1-9]\d*)?$/.test(ctx.sessionKey);
+}
+
+// Only a trusted ingress can attest the individual behind a shared profile.
+// Re-read both the session and the operator's mapping at completion.
+export async function confirmedTopicInput(runtime: any, event: any, ctx: any, purpose: "deliver" | "complete",
+  readFacts = readTranscript) {
+  if (!isTopicInput(ctx)) return;
+  const { agentId, sessionKey, sessionId, workspaceDir, runId } = ctx;
+  const ticket = /^t1\.([\w-]{16})\.([\w-]{16})\.([\w-]{86})$/.exec(runId);
+  if (!ticket || ctx.trigger !== "user" || ctx.incognito || !sessionId || sessionKey.split(":")[1] !== agentId) return;
+  const final = purpose === "complete" ? ctx.completedTurn : undefined;
+  if (purpose === "complete" && (event.success !== true || (event.runId !== undefined && event.runId !== runId)
+    || ctx.turnTainted !== false || final?.sessionId !== sessionId || !final.entryId)) return;
+  const workspace = realpathSync(workspaceDir);
+  if (workspace !== realpathSync(runtime.agent.resolveAgentWorkspaceDir(runtime.config.current(), agentId))) return;
+  const pair = await readPair(event, ctx, final, readFacts);
+  if (!pair || pair.origin.messageProvider !== "webchat" || pair.message.__openclaw.transport?.channel) return;
   const entry = await runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey, readConsistency: "latest" });
-  const creator = entry?.createdActor;
-  const owner = entry?.owner === undefined ? creator : entry.owner?.actor;
-  if (entry?.sessionId !== sessionId || entry.incognito || entry.forkSource || entry.createdVia !== "operator" || entry.chatType !== "direct"
-    || creator?.source !== "profile" || creator.type !== "human" || creator.delegatedBy || creator.id !== sender.id
-    || owner?.type !== "human" || owner.id !== sender.id || owner.delegatedBy) return;
-  return { workspace, agentId, sessionKey, domainName, profileId: sender.id,
-    routeRef,
-    ...(final ? { turn: { messageId, message, response } } : {}) };
+  if (entry?.sessionId !== sessionId || entry.incognito || entry.forkSource) return;
+  const rule = JSON.parse(readFileSync(process.env.ENGRAM_TOPIC_AUTHORS_FILE!, "utf8"))[sessionKey];
+  const [, ref, nonce, encoded] = ticket;
+  const actorId = rule?.actors?.[ref!];
+  if (rule?.profileId !== pair.sender.id || typeof actorId !== "string" || !/^[1-9]\d{0,15}$/.test(actorId)) return;
+  const content = pair.message.content;
+  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === "text"
+    ? content[0].text : content;
+  if (typeof text !== "string" || !text.trim() || typeof rule.publicKey !== "string") return;
+  const key = createPublicKey(rule.publicKey);
+  const signature = Buffer.from(encoded!, "base64url");
+  const payload = JSON.stringify(["atlas:topic-input:v1", ref, nonce, sessionKey, sessionId, text]);
+  if (key.asymmetricKeyType !== "ed25519" || signature.toString("base64url") !== encoded
+    || !verify(null, Buffer.from(payload), key, signature)) return;
+  return { workspace, agentId, actorId, turn: { ...pair, message: { ...pair.message, content: text } } };
 }

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { confirmedProfile } from "../integrations/profile-session.ts";
+import { confirmedProfile, confirmedTopicInput } from "../integrations/profile-session.ts";
 import { dailyNoteDirectory } from "../src/domain-sessions.ts";
 import { enrollSession } from "../src/memory-observation/enroll-session.ts";
 import { projectSessionIndex } from "../src/memory-observation/projection.ts";
@@ -23,8 +23,7 @@ function fixture() {
   return { root, write, read };
 }
 
-function turn(id: string) {
-  const sessionKey = "agent:team:dashboard:" + randomUUID();
+function turn(id: string, sessionKey = "agent:team:dashboard:" + randomUUID()) {
   const ctx = { sessionKey, sessionId: randomUUID(), trigger: "user", workspaceDir: workspace, runId: randomUUID(), agentId: "team" };
   const entry: any = { sessionId: ctx.sessionId, chatType: "direct", createdVia: "operator",
     createdActor: { type: "human", source: "profile", id } };
@@ -53,6 +52,52 @@ function routedTurn(ref: string) {
   stamp(t, ref);
   return t;
 }
+
+test("signed web turns distinguish speakers in a group or topic and recheck the binding at completion", async () => {
+  fixture();
+  const previous = process.env.ENGRAM_TOPIC_AUTHORS_FILE;
+  const path = join(workspace, "authors.json");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const actors = { aaaaaaaaaaaaaaaa: "111", bbbbbbbbbbbbbbbb: "222" };
+  try {
+    for (const sessionKey of ["agent:team:telegram:group:-123", "agent:team:telegram:group:-123:topic:7"]) {
+      const { ctx, row, origin, runtime, readFacts } = turn("space", sessionKey);
+      const { sessionId } = ctx;
+      const text = "The same proposal";
+      origin.messageProvider = "webchat";
+      for (const [ref, actorId] of Object.entries(actors)) {
+        const nonce = randomBytes(12).toString("base64url");
+        const payload = JSON.stringify(["atlas:topic-input:v1", ref, nonce, sessionKey, sessionId, text]);
+        const runId = "t1." + ref + "." + nonce + "." + sign(null, Buffer.from(payload), privateKey).toString("base64url");
+        row.idempotencyKey = row.message.idempotencyKey = runId + ":user";
+        const message = Object.assign(row.message, { content: text });
+        const response = { role: "assistant", stopReason: "stop", __openclaw: { runId } };
+        const check = (purpose: "deliver" | "complete") => confirmedTopicInput(runtime,
+          { success: true, runId, messages: [message, response] },
+          { ...ctx, runId, channel: "webchat", turnTainted: false, completedTurn: { sessionId, entryId: "final" } }, purpose,
+          async (target, query) => ({ ...await readFacts(target, query), sourceEvents: [{ id: "final", message: response }] }));
+        writeFileSync(path, JSON.stringify({ [sessionKey]: { profileId: "space", actors,
+          publicKey: publicKey.export({ type: "spki", format: "pem" }) } }));
+        delete process.env.ENGRAM_TOPIC_AUTHORS_FILE;
+        expect(await check("deliver")).toBeUndefined();
+        process.env.ENGRAM_TOPIC_AUTHORS_FILE = path;
+        expect((await check("deliver"))?.actorId).toBe(actorId);
+        expect((await check("complete"))?.actorId).toBe(actorId);
+        message.__openclaw.chatSendDelivery.deliver = true;
+        expect(await check("deliver")).toBeUndefined();
+        message.__openclaw.chatSendDelivery.deliver = false;
+        message.content += " changed";
+        expect(await check("complete")).toBeUndefined();
+        message.content = text;
+        writeFileSync(path, "{}");
+        expect(await check("complete")).toBeUndefined();
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ENGRAM_TOPIC_AUTHORS_FILE;
+    else process.env.ENGRAM_TOPIC_AUTHORS_FILE = previous;
+  }
+});
 
 test("first and repeated turns share the employee domain without transferring existing claims", async () => {
   const { read, root } = fixture();

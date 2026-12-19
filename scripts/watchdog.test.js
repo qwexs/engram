@@ -7,7 +7,7 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -866,4 +866,69 @@ describe("watchdog CLI", () => {
     expect(r.status).toBe(3);
     expect(r.stderr).toContain("--all requires");
   });
+});
+
+test("hook freshness compares canonical bytes even when timestamps are misleading", () => {
+  const skill = resolve(import.meta.dir, "..");
+  const name = "engram-rule-context-load";
+  const hook = join(workspace, "runtime-hooks", name);
+  mkdirSync(hook, { recursive: true });
+  const result = spawnSync(process.execPath, ["--no-env-file", "build",
+    join(skill, "hooks", name, "handler.ts"), "--target=node", "--format=esm"],
+    { cwd: skill, maxBuffer: 16 * 1024 * 1024 });
+  expect(result.status).toBe(0);
+  const handler = join(hook, "handler.js");
+  writeFileSync(handler, result.stdout);
+  writeFileSync(join(hook, "HOOK.md"), readFileSync(join(skill, "hooks", name, "HOOK.md")));
+  utimesSync(handler, new Date("2000-01-01"), new Date("2000-01-01"));
+  const run = () => auditWorkspace(workspace, { core: false, qmd: false, hooksDir: join(workspace, "runtime-hooks") })
+    .findings.filter(f => f.path === handler);
+  expect(run().some(f => f.code === "WD-HOOK-002" || f.code === "WD-HOOK-005")).toBe(false);
+  writeFileSync(join(hook, "HOOK.md"), "Outdated metadata");
+  const metadata = auditWorkspace(workspace, { core: false, qmd: false, hooksDir: join(workspace, "runtime-hooks") });
+  expect(metadata.findings.some(f => f.code === "WD-HOOK-006")).toBe(true);
+  writeFileSync(handler, "// stale runtime despite a fresh timestamp");
+  expect(run().some(f => f.code === "WD-HOOK-002")).toBe(true);
+});
+
+test("missing heartbeat identity is informational only after valid observer handover", () => {
+  const configPath = join(workspace, "engram.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  config.cron = {};
+  writeFileSync(configPath, JSON.stringify(config));
+  const now = new Date("2026-09-01T00:00:00.000Z");
+  const path = join(workspace, "memory-state/memory-observation/projection.json");
+  mkdirSync(dirname(path), { recursive: true });
+  const effectiveAfter = "2026-08-31T20:00:00.000Z";
+  const projection = {
+    schema: "engram.memory-observation-rollout.v2", workspaceId: "main",
+    enabled: true, mode: "canary",
+    pluginDigest: "sha256:" + "a".repeat(64),
+    bindings: [{ runtimeSessionKey: "agent:main:telegram:direct:100000001",
+      scopeClass: "self", scopeId: "telegram:100000001", requireOwner: true, allowedChannels: ["telegram"] }],
+    inference: { provider: "openai", model: "openai/example", evaluateAfter: effectiveAfter },
+    limits: { evidenceTtlHours: 72, maxJobs: 1000, maxBytes: 67108864,
+      maxQueueAgeHours: 168, maxAttempts: 2, claimTtlSeconds: 300, maxInferenceCalls: 1 },
+    approvedBy: "operator", approvedAt: effectiveAfter,
+    evaluation: { mode: "batch-cron", policyDigest: "sha256:" + "b".repeat(64),
+      batch: { sourcePolicyDigest: "sha256:" + "c".repeat(64), inactivityGapSeconds: 300,
+        maxTurns: 8, maxEvidenceBytes: 262144, maxAgeSeconds: 900,
+        maxInferenceCallsPerRun: 1, schedulerId: "worker-main" } },
+    consumers: { dailyNote: { mode: "canary", applyAfter: effectiveAfter, timezone: "Europe/Moscow",
+      allowedObservationClasses: ["episodic.event", "episodic.decision"], maxAppliesPerWake: 1 } },
+    captureOwnership: { owner: "observer", effectiveAfter, foregroundDailyNoteCapture: "disabled" },
+  };
+  const audit = (at = now) => auditWorkspace(workspace, { core: false, qmd: false, hooks: false, now: at })
+    .findings.find(f => f.code === "WD-CRON-006")?.level;
+  expect(audit()).toBe("warn");
+  writeFileSync(path, JSON.stringify(projection));
+  expect(audit()).toBe("info");
+  expect(audit(new Date("2026-08-30T00:00:00.000Z"))).toBe("warn");
+  config.cron.expectedSchedule = { kind: "cron", expr: "*/30 * * * *" };
+  writeFileSync(configPath, JSON.stringify(config));
+  expect(audit()).toBe("warn");
+  delete config.cron.expectedSchedule;
+  writeFileSync(configPath, JSON.stringify(config));
+  writeFileSync(path, JSON.stringify({ ...projection, enabled: false }));
+  expect(audit()).toBe("warn");
 });

@@ -300,6 +300,8 @@ describe("OpenClaw PR2 runtime adapter", () => {
       now: () => new Date("2026-08-24T19:35:00.000Z"), workspace: root,
       spoolRoot: join(root, "memory-state/memory-observation/v1/pre-admission"),
     });
+    expect(make().captureMessageReceived({ messageId: "other", senderId: "111" },
+      { sessionKey: topicKey, channelId: "openclaw" })).toEqual({ status: "ignored", reason: "transport_disabled" });
     for (const [index, actorId] of ["111", "222"].entries()) {
       const sourceId = "channel-user:v1:" + String(index + 1).repeat(64);
       const messageId = String(index + 1), runId = "group-run-" + index;
@@ -329,20 +331,28 @@ describe("OpenClaw PR2 runtime adapter", () => {
       now: () => new Date("2026-08-24T19:35:00.000Z"), workspace: root,
       spoolRoot: join(root, "memory-state/memory-observation/v1/pre-admission"),
     });
-    for (const [index, actorId] of ["111", "222"].entries()) {
+    for (const [index, actorId] of ["111", "222", "111", "222"].entries()) {
+      const channel = index < 2 ? "telegram" : "openclaw";
+      const verified = channel === "openclaw" ? actorId : undefined;
       const sourceId = "channel-user:v1:" + String(index + 1).repeat(64);
       const messageId = String(index + 1), runId = "group-run-" + index;
       const content = "Я говорю от имени другого участника";
-      make().captureMessageReceived({ messageId, senderId: actorId, content }, { sessionKey: topicKey, messageId, senderId: actorId, channelId: "telegram" });
+      const event = { messageId, senderId: actorId, content }, ctx = { sessionKey: topicKey, channelId: channel };
+      if (verified) {
+        for (const invalid of [undefined, "333"]) {
+          expect(make().captureMessageReceived(event, ctx, invalid)).toEqual({ status: "ignored", reason: "transport_disabled" });
+        }
+      }
+      make().captureMessageReceived(event, ctx, verified);
       make().adoptPersistedUser({ sessionKey: topicKey, message: { role: "user", idempotencyKey: sourceId, content,
-        __openclaw: { senderIsOwner: false, transport: { channel: "telegram", messageId } } } }, { sessionKey: topicKey });
+        __openclaw: { senderIsOwner: false, transport: { channel, messageId } } } }, { sessionKey: topicKey });
       const context = { runId, sessionKey: topicKey, trigger: "user" };
-      make().attachRun({}, context);
+      make().attachRun(verified ? { currentUserMessageId: sourceId } : {}, context, verified);
       expect(make().completeAgentEnd({ runId, success: true, messages: [
         { role: "user", idempotencyKey: sourceId, content }, { role: "assistant", content: "Утверждение записано как слова отправителя." },
       ] }, context).status).toBe("admitted");
     }
-    expect(admitted.map(source => (source.redactedEvidence as any).source.actorId)).toEqual(["111", "222"]);
+    expect(admitted.map(source => (source.redactedEvidence as any).source.actorId)).toEqual(["111", "222", "111", "222"]);
     expect(admitted.every(source => (source.redactedEvidence as any).source.attribution === "speaker-only")).toBe(true);
   });
   test("admits a non-admin user only when the exact binding permits personal capture", () => {

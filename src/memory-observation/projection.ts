@@ -1,6 +1,6 @@
 import { isProfileSession, readSessionDomains } from "../domain-sessions.ts";
 import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
-import { assertGroupDomainRegistry, isGroupProjectionSchema, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
+import { assertGroupDomainRegistry, isGroupProjectionSchema, validGroupDirectBinding, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -25,7 +25,7 @@ export function assertProjectWorkspace(entries: any, workspace: string, workspac
   }
 }
 
-const MAX_WORKER_BINDINGS = 20;
+export const MAX_WORKER_BINDINGS = 20;
 
 // Runtime-only index. Never persist profile keys in the rollout marker or
 // schedule one startup wake for every historical employee chat.
@@ -180,6 +180,11 @@ export function validMainFamilyBinding(binding: MemoryObservationBindingV1): boo
     && binding.allowedChannels.includes("telegram") && binding.allowedChannels.includes("openclaw");
 }
 
+export function validExactMainBinding(binding: MemoryObservationBindingV1): boolean {
+  return binding.runtimeSessionKey === "agent:main:main" && binding.scopeClass === "self"
+    && binding.requireOwner === true && !binding.topicDomain && !binding.groupDomain;
+}
+
 function validBinding(
   value: unknown,
   schema: MemoryObservationProjectionV1["schema"],
@@ -193,7 +198,9 @@ function validBinding(
     && /^agent:[A-Za-z0-9._-]+:\*$/.test(binding.runtimeSessionKey);
   return (exactSession || agentFamily)
     && (schema === PEER_PROJECTION_SCHEMA ? validPeerBinding(binding)
-      : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validTopicBinding(binding, "main") && binding.groupDomain === undefined)
+      : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validExactMainBinding(binding)
+        || validTopicBinding(binding, "main") && binding.groupDomain === undefined
+        || binding.scopeClass === "project" && validGroupDirectBinding(binding, "main"))
       : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 ? validV5GroupBinding(binding)
       : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V4 ? validTopicBinding(binding) && binding.groupDomain === undefined
       : binding.topicDomain === undefined && binding.groupDomain === undefined)
@@ -367,12 +374,16 @@ export function resolveMemoryObservationProjection(options: {
       || !("resolver" in projection.consumers.dailyNote.qmdBinding)) {
       throw new MemoryObservationProjectionError("topic projection requires batch ownership and exact-session QMD resolver");
     }
-    if (projection.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6
-      && (projection.workspaceId !== "main" || projection.bindings.length < 2
-        || projection.bindings.filter(validMainFamilyBinding).length !== 1)) {
-      throw new MemoryObservationProjectionError("main topic projection requires one retained main family and exact topics");
+    const groups = projection.bindings.filter(b => b.topicDomain || b.groupDomain);
+    if (projection.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6) {
+      // Preserve v3 family + topics and v2 exact owner + direct groups separately.
+      const family = projection.bindings.some(validMainFamilyBinding);
+      if (projection.workspaceId !== "main" || !groups.length || groups.length !== projection.bindings.length - 1
+        || groups.some(b => family ? !b.topicDomain : !b.groupDomain)) {
+        throw new MemoryObservationProjectionError("main projection requires one retained owner and matching exact groups");
+      }
     }
-    try { assertGroupDomainRegistry(options.workspace, options.workspaceId, projection.bindings.filter(b => !validMainFamilyBinding(b))); }
+    try { assertGroupDomainRegistry(options.workspace, options.workspaceId, groups); }
     catch (error) { throw new MemoryObservationProjectionError(`topic registry authorization failed: ${String(error)}`); }
   }
   return projection;

@@ -1,3 +1,4 @@
+import { MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 } from "../../src/memory-observation/projection.ts";
 import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../../src/memory-observation/peer-bindings.ts";
 /** Read-only host observations. Missing visibility is never evidence of absence. */
 import { readFileSync } from "node:fs";
@@ -153,6 +154,10 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
   if (Date.parse(projection.captureOwnership?.effectiveAfter ?? "") > now.getTime())
     return [finding("WD-MW-RUNTIME-PREACTIVATION", "info", "Observer ownership is scheduled for the future; runtime readiness is not treated as an active capture outage")];
   const out = [], id = projection.workspaceId, group = isGroupProjectionSchema(projection.schema);
+  const mixedMain = projection.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6;
+  const groupBindings = mixedMain ? projection.bindings.filter(b => b.topicDomain || b.groupDomain) : projection.bindings;
+  // Adding a direct group retains main's existing standalone batch scheduler.
+  const fleet = group && !(mixedMain && groupBindings.some(b => b.groupDomain));
   const add = (code, level, message, details, path) => out.push(finding(code, level, message, details, path));
   const plugin = runtime?.plugin;
   if (!plugin) add("WD-MW-PLUGIN-UNVERIFIED", "warn", "Memory Worker plugin runtime could not be inspected");
@@ -171,13 +176,13 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
       try { assertPeerHostRoutes(runtime.config, workspace, id, projection.bindings); }
       catch { add("WD-MW-ROUTE", "error", "Active peer projection no longer matches canonical host routes/workspace"); }
     }
-    if (group) { try { assertGroupHostRoutes(runtime.config, workspace, id, projection.bindings); }
+    if (group) { try { assertGroupHostRoutes(runtime.config, workspace, id, groupBindings); }
       catch { add("WD-MW-ROUTE", "error", "Active group projection no longer matches canonical host routes/workspace"); } }
   }
   const inventory = runtime?.cron, schedulerId = projection.evaluation?.batch?.schedulerId;
   if (!inventory?.available) { add("WD-MW-SCHEDULER-UNVERIFIED", "warn", "Worker scheduler inventory is unavailable"); return out; }
   let jobs = inventory.jobs.filter(j => j.declarationKey === schedulerId || j.id === schedulerId);
-  if (!jobs.length && !group) {
+  if (!jobs.length && !fleet) {
     const candidates = inventory.jobs.filter(j => payloadText(j).includes("memory-observation-batch-worker.ts")
       && argument(j, "--workspace") === resolve(workspace));
     if (candidates.length) {
@@ -197,10 +202,10 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
     if (job.enabled !== true) add("WD-MW-SCHEDULER-DISABLED", "error", "Observer-owned capture has a disabled worker scheduler", detail);
     if (job.schedule?.kind !== "cron" || job.schedule?.tz !== "UTC" || job.schedule?.staggerMs !== 0)
       add("WD-MW-SCHEDULE", "warn", "Worker schedule does not match cron/UTC/staggerMs=0 contract", detail);
-    const expected = group ? "memory-observation-group-fleet.ts" : "memory-observation-batch-worker.ts";
+    const expected = fleet ? "memory-observation-group-fleet.ts" : "memory-observation-batch-worker.ts";
     if (!payload.includes(expected)) add("WD-MW-PAYLOAD", "error", "Worker scheduler invokes an unexpected entrypoint", detail);
     let budget = 300;
-    if (group) {
+    if (fleet) {
       const path = argument(job, "--manifest");
       if (!path || !isAbsolute(path)) add("WD-MW-FLEET-UNVERIFIED", "warn", "Fleet manifest path cannot be verified from structured command arguments", detail);
       else {
@@ -217,7 +222,7 @@ export function auditMemoryWorkerRuntime(workspace, projection, runtime, { now =
       }
     } else {
       const target = argument(job, "--workspace");
-      if (target === null) add("WD-MW-PAYLOAD-UNVERIFIED", "warn", "Worker workspace target cannot be verified from structured command arguments", detail);
+      if (target === null) add("WD-MW-PAYLOAD-UNVERIFIED", job.payload?.kind === "script" ? "info" : "warn", "Worker workspace target cannot be verified from structured command arguments", detail);
       else if (target !== resolve(workspace)) add("WD-MW-PAYLOAD-WORKSPACE", "error", "Worker command targets another workspace", detail);
     }
     if (!Number.isFinite(job.payload?.timeoutSeconds) || job.payload.timeoutSeconds < budget)

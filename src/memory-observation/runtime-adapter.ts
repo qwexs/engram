@@ -261,7 +261,7 @@ export class OpenClawObservationRuntimeAdapter {
     this.admissionStore = options.workspace ? new AdmissionStore(options.workspace, options.authority) : null;
   }
 
-  captureMessageReceived(eventValue: unknown, contextValue: unknown): RuntimeAdapterResult {
+  captureMessageReceived(eventValue: unknown, contextValue: unknown, verifiedTopicActor?: string): RuntimeAdapterResult {
     const now = this.now();
     this.sweep(now.getTime());
     const event = row(eventValue) ?? {};
@@ -275,7 +275,8 @@ export class OpenClawObservationRuntimeAdapter {
     const binding = this.options.resolveBinding(runtimeSessionKey);
     if (!binding) return { status: "ignored", reason: "scope_disabled" };
     const runtimeChannel = channel(context.channelId ?? event.channel);
-    if (!binding.allowedChannels.includes(runtimeChannel)) return { status: "ignored", reason: "transport_disabled" };
+    if (!binding.allowedChannels.includes(runtimeChannel)
+      && !(groupDomainOf(binding) && runtimeChannel === "openclaw" && verifiedTopicActor && verifiedTopicActor === event.senderId)) return { status: "ignored", reason: "transport_disabled" };
     const replyToId = sharedOptionalToken("replyToIdFull", event.replyToIdFull, context.replyToIdFull)
       ?? sharedOptionalToken("replyToId", event.replyToId, context.replyToId);
     const messageId = sharedToken("messageId", event.messageId, context.messageId);
@@ -535,7 +536,7 @@ export class OpenClawObservationRuntimeAdapter {
     return candidates;
   }
 
-  attachRun(eventValue: unknown, contextValue: unknown): RuntimeAdapterResult {
+  attachRun(eventValue: unknown, contextValue: unknown, verifiedTopicActor?: string): RuntimeAdapterResult {
     const now = this.now();
     const event = row(eventValue) ?? {};
     if (event.currentUserMessageId === undefined) this.sweep(now.getTime());
@@ -567,7 +568,8 @@ export class OpenClawObservationRuntimeAdapter {
         const binding = this.options.resolveBinding(runtimeSessionKey);
         if (!binding || this.bindingFingerprint(binding) !== turn.bindingFingerprint)
           throw new RuntimeAdapterError("SCOPE_REVOKED", "current source binding changed before run attachment");
-        if (!binding.allowedChannels.includes(turn.channel)
+        if ((!binding.allowedChannels.includes(turn.channel)
+          && !(groupDomainOf(binding) && turn.channel === "openclaw" && verifiedTopicActor && verifiedTopicActor === turn.actorId))
           || (binding.requireOwner && "senderIsOwner" in turn && !turn.senderIsOwner))
           throw new RuntimeAdapterError("IDENTITY_CONFLICT", "current source transport or ownership is not authorized");
       }

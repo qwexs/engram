@@ -134,7 +134,7 @@ export function authorizeAdaptationAction(options: {
   actorContext?: TrustedActorContext | null;
   workspaceId: string;
   scope: AdaptationScope;
-  action: "signal:create" | "rule:auto-activate" | "rule:review" | "rule:approve";
+  action: "rule:manage" | "signal:create" | "rule:auto-activate" | "rule:review" | "rule:approve";
   risk?: AdaptationRisk;
   sourceType?: "message" | "daily-note" | "transcript" | "import" | "system";
 }): AuthorizationDecision {
@@ -175,6 +175,16 @@ export function authorizeAdaptationAction(options: {
         && scopeMatches(grant, scope, context)
         && RISK_ORDER[grant.maxRisk] >= RISK_ORDER[risk]
     ));
+  // Direct operator fallback only. Never authorize signal capture or auto-activation.
+  if (!matching.length && context.contextKind === "direct" && scope.level !== "company"
+      && ["rule:review", "rule:approve", "rule:manage"].includes(options.action)) {
+    principal.grants.forEach((grant, index) => {
+      if (grant.scope === "oll:local" && grant.workspaceId === options.workspaceId
+          && grant.actions.includes(options.action) && RISK_ORDER[grant.maxRisk] >= RISK_ORDER[risk]) {
+        matching.push({ grant, index });
+      }
+    });
+  }
   if (matching.length !== 1) {
     return reviewDecision(
       scope,

@@ -251,6 +251,7 @@ export function resolveRuleContext(options: {
   target: RuleContextTargetV1;
   maxBytes?: number;
   candidateRule?: JsonObject | null;
+  replacing?: readonly string[];
   now?: string;
 }): RuleContextResolutionV1 {
   const workspace = resolve(options.workspace);
@@ -268,7 +269,7 @@ export function resolveRuleContext(options: {
 
   const local = readRules(join(workspace, "memory-state", "oll", "rules"));
   const company = readRules(join(companyRulesRoot(config, stateRoot), "rules"));
-  const all = [...local, ...company];
+  const all = [...local.filter(r => !options.candidateRule || !options.replacing?.includes(r.id)), ...company];
   if (options.candidateRule) all.push(options.candidateRule);
   const unique = new Map<string, JsonObject>();
   for (const value of all) {
@@ -331,6 +332,7 @@ export function preflightRuleActivation(options: {
   stateRoot: string;
   workspaceId: string;
   candidateRule: JsonObject;
+  replacing?: readonly string[];
   maxBytes?: number;
   now?: string;
 }): RuleActivationPreflightV1 {
@@ -352,6 +354,7 @@ export function preflightRuleActivation(options: {
     target,
     maxBytes: options.maxBytes,
     candidateRule: options.candidateRule,
+    replacing: options.replacing,
     now: options.now,
   });
   const candidateConflict = resolution.conflicts.some((conflict) => conflict.ruleIds.includes(options.candidateRule.id));

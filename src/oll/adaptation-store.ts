@@ -1,3 +1,4 @@
+import { preflightRuleActivation } from "./rule-context";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -1257,5 +1258,91 @@ export function suspendRulesFromNotification(options: {
     const notification: OptimisticRuleNotificationV1 = { ...record, items, status: activeCount ? "partially_reverted" : "reverted", updatedAt: now };
     atomicWriteJson(path, notification);
     return { notification, suspendedRuleIds };
+  });
+}
+
+type RuleRef = { id: string; revision: number; contentDigest: string };
+
+// Operator-only path, separate from automatic low-risk transitions.
+export function manageReviewedRule(options: {
+  workspace: string; stateRoot: string; actorContext: TrustedActorContext;
+  action: "apply" | "suspend"; target: RuleRef; reviewId?: string;
+  replacing?: RuleRef[]; reason: string; dryRun?: boolean;
+}) {
+  const paths = storePaths(options.workspace);
+  return withPathsLock(paths, () => {
+    const cfg = workspaceConfig(paths.workspace, options.stateRoot);
+    const workspaceId = cfg.workspaceId;
+    const registry = loadActorRegistry(cfg.actorRegistryPath);
+    const now = new Date().toISOString();
+    const reason = normalizeText(options.reason, 2000, "reason");
+    const apply = options.action === "apply";
+    if ((!apply && options.action !== "suspend") || options.actorContext?.contextKind !== "direct"
+        || (apply && cfg.mode !== "active")) throw new Error("invalid operator context or mode");
+    const refs = options.replacing ?? [];
+    const ids = refs.map(ref => ref.id);
+    if ((!apply && ids.length) || new Set([...ids, options.target.id]).size !== ids.length + 1)
+      throw new Error("invalid replacement set");
+    const operationId = hash(JSON.stringify([options.action, options.target, refs, options.reviewId, reason]));
+    const read = (ref: RuleRef) => {
+      const rule = readJson(join(paths.rules, safeId(ref.id, "ruleId") + ".json"));
+      if (rule.workspaceId !== workspaceId || rule.id !== ref.id || rule.scope.level === "company"
+          || rule.contentDigest !== ref.contentDigest || contentDigestForRule(rule) !== ref.contentDigest)
+        throw new Error("rule identity or digest mismatch");
+      assertScopeOwned(paths, workspaceId, rule.scope);
+      const auth = authorizeAdaptationAction({ registry, actorContext: options.actorContext,
+        workspaceId, scope: rule.scope, action: "rule:manage", risk: rule.risk, sourceType: "message" });
+      if (auth.status !== "authorized") throw new Error("operator not authorized");
+      return { rule, auth, ref };
+    };
+    const target = read(options.target);
+    const rule = target.rule;
+    const previous = refs.map(read);
+    const sameScope = (s: JsonObject) => s.level === rule.scope.level && s.subject === rule.scope.subject;
+    if (previous.some(item => !sameScope(item.rule.scope))) throw new Error("replacement scope mismatch");
+    const actionId = operationId;
+    const changes = [target, ...previous].map(({ rule: current, ref, auth }, index) => {
+      const status = index ? "superseded" : apply ? "active" : "suspended";
+      if (current.revision === ref.revision + 1 && current.status === status && current.decision.actionId === actionId)
+        return null;
+      if (current.revision !== ref.revision || current.status !== (!index && apply ? "proposed" : "active"))
+        throw new Error("stale rule revision or status");
+      const next = { ...current, status, revision: current.revision + 1,
+        supersededBy: index ? rule.id : null,
+        activatedAt: status === "active" ? now : current.activatedAt,
+        reviewDueAt: null, decision: { action: index ? "supersede_rule" : apply ? "activate_rule" : "suspend_rule",
+          runId: current.decision.runId, actionId, reason, decidedAt: now } };
+      return { next, current, auth };
+    });
+    if (apply) {
+      const review = readJson(join(paths.reviews, safeId(options.reviewId!, "reviewId") + ".json"));
+      const proof = readdirSync(paths.audit).filter(name => name.endsWith(".json"))
+        .some(name => {
+          const a = readJson(join(paths.audit, name));
+          return a.workspaceId === workspaceId && a.type === "rule_proposed" && a.reviewId === review.reviewId
+            && a.artifactRef === "rules/" + rule.id + ".json" && a.artifactDigest === rule.contentDigest;
+        });
+      if (!proof || review.workspaceId !== workspaceId || review.reviewId !== options.reviewId
+          || review.status !== "approved" || review.decision?.result !== "approved"
+          || review.decision.principalId !== target.auth.principalId || !sameScope(review.requestedScope)
+          || review.risk !== rule.risk || review.runId !== rule.decision.runId
+          || (changes[0] && review.actionId !== rule.decision.actionId)
+          || !(Date.parse(review.expiresAt) > Date.parse(now))) throw new Error("missing or mismatched approval");
+      const check = preflightRuleActivation({ workspace: paths.workspace, stateRoot: options.stateRoot,
+        workspaceId, candidateRule: rule, replacing: ids, now });
+      if (check.reviewRequired || !check.resolution.rules.some(e => e.ruleId === rule.id))
+        throw new Error("activation preflight: " + check.reason);
+    }
+    // Activate first; same request resumes a partially persisted multi-rule transition.
+    for (const change of changes) {
+      if (!change || options.dryRun) continue;
+      const { next, current, auth } = change;
+      const artifactRef = "rules/" + current.id + ".json";
+      writeAudit(paths, { workspaceId, type: "rule_transition", artifactRef, operationId, actionId,
+        reviewId: options.reviewId ?? null, principalId: auth.principalId, grantId: auth.grantId,
+        from: current.status, to: next.status, revision: next.revision, createdAt: now });
+      atomicWriteJson(join(paths.root, artifactRef), next);
+    }
+    return { operationId, dryRun: !!options.dryRun, changes: changes.filter(Boolean).length };
   });
 }

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   AdaptationStoreError,
+  manageReviewedRule,
   captureAdaptationSignal,
   decideAdaptationReview,
   expireAdaptationReviews,
@@ -503,4 +504,42 @@ describe("PR 3 managed rule and review lifecycle", () => {
       expect(classifyAdaptationRisk({ scope: { level: "person", subject: "telegram:42" }, statement })).toMatchObject({ risk: "high", reviewRequired: true });
     }
   });
+});
+
+test("operator edits require a bound decision, direct actor, exact revisions and replay safely", () => {
+  const env = setup();
+  const config = join(env.workspace, "engram.json");
+  const cfg = JSON.parse(readFileSync(config, "utf8"));
+  cfg.oll.adaptation.mode = "active";
+  write(config, cfg);
+  const registry = join(env.stateRoot, "oll/actors.v1.json");
+  const data = JSON.parse(readFileSync(registry, "utf8"));
+  data.principals[0].grants.push({ grantId: "operator", workspaceId: env.id, scope: "oll:local",
+    maxRisk: "medium", actions: ["rule:approve", "rule:manage"] });
+  write(registry, data);
+  const propose = (rule: string) => proposeAdaptationRule({
+    ...env, actorContext: ACTOR, scope: { level: "domain", subject: "reports" },
+    rule, sourceSignals: [], expectedImprovement: "Fewer omissions", costOfInaction: "Errors",
+    forceReview: true, rollbackRef: "test", runId: randomUUID(), actionId: digest(rule),
+  });
+  const approve = (p: any) => decideAdaptationReview({ ...env, actorContext: ACTOR,
+    reviewId: p.review.reviewId, expectedRevision: 1, decision: "approved", reason: "checked" });
+  const ref = (p: any, revision = 1) => ({ id: p.rule.id, contentDigest: p.rule.contentDigest, revision });
+  const first = propose("Check figures");
+  const request = { ...env, actorContext: ACTOR, action: "apply" as const, reason: "test",
+    target: ref(first), reviewId: first.review.reviewId };
+  expect(() => manageReviewedRule(request)).toThrow("approval");
+  approve(first);
+  expect(() => manageReviewedRule({ ...request, actorContext: { ...ACTOR, contextKind: "group" } })).toThrow();
+  expect(() => manageReviewedRule({ ...request, actorContext: { ...ACTOR, actorId: "other" } })).toThrow();
+  expect(manageReviewedRule(request).changes).toBe(1);
+  const second = propose("Check figures against original inputs");
+  approve(second);
+  const edit = { ...request, target: ref(second), reviewId: second.review.reviewId, replacing: [ref(first, 2)] };
+  expect(() => manageReviewedRule({ ...edit, reviewId: first.review.reviewId })).toThrow("approval");
+  expect(() => manageReviewedRule({ ...edit, replacing: [ref(first)] })).toThrow("stale");
+  expect(manageReviewedRule({ ...edit, dryRun: true }).changes).toBe(2);
+  expect(manageReviewedRule(edit).changes).toBe(2);
+  expect(manageReviewedRule(edit).changes).toBe(0);
+  expect(manageReviewedRule({ ...request, action: "suspend", target: ref(second, 2), reviewId: undefined }).changes).toBe(1);
 });

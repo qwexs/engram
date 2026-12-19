@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  manageReviewedRule,
   captureAdaptationSignal,
   decideAdaptationReview,
   expireAdaptationReviews,
@@ -38,6 +39,7 @@ Commands:
   capture         --workspace <path> --state-root <path> --request-file <json>
   pending         --workspace <path> --state-root <path>
   propose-rule    --workspace <path> --state-root <path> --request-file <json>
+  manage-rule     --workspace <path> --state-root <path> --request-file <json>
   decide-review   --workspace <path> --state-root <path> --request-file <json>
   expire-reviews  --workspace <path> --state-root <path> [--now <iso>]
 
@@ -71,6 +73,9 @@ try {
   } else if (command === "propose-rule") {
     const input = request(args["request-file"]);
     result = proposeAdaptationRule({ workspace, stateRoot, ...input, actorContext: input.trustedActorContext || null });
+  } else if (command === "manage-rule") {
+    const input = request(args["request-file"]);
+    result = manageReviewedRule({ ...input, workspace, stateRoot, actorContext: input.trustedActorContext || null } as Parameters<typeof manageReviewedRule>[0]);
   } else if (command === "decide-review") {
     const input = request(args["request-file"]);
     result = decideAdaptationReview({ workspace, stateRoot, ...input, actorContext: input.trustedActorContext || null });

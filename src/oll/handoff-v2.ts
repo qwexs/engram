@@ -1,3 +1,4 @@
+import { RULE_TRANSFER_POLICY } from "./rethink-transfer";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { AdaptationRisk, AdaptationScope } from "./authorization";
@@ -346,6 +347,7 @@ export function buildRethinkProposalPrompt(input: {
     `Allowed actions: ${RETHINK_ACTION_TYPES.join(", ")}`,
     "Policy boundaries:",
     ...boundaries.map((boundary) => `- ${boundary}`),
+    RULE_TRANSFER_POLICY,
     "Every actionId and handoffDigest must follow the JCS/SHA-256 contract. Unknown fields are rejected.",
     ...emptyWriter,
     `Immutable context snapshot (JCS): ${snapshot}`,

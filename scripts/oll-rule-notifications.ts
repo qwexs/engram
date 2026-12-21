@@ -54,7 +54,7 @@ try {
     const deliveries = workspaces.flatMap((workspace) => prepareRuleActivationDeliveries({ workspace: resolve(workspace) }).map((notification) => ({
       workspace: resolve(workspace),
       notificationId: notification.notificationId,
-      message: telegramRuleNotice(notification),
+      message: telegramRuleNotice(notification, { showHints: false }),
       ...route(notification.targetSession),
     })));
     console.log(JSON.stringify({ status: "ok", deliveries }));

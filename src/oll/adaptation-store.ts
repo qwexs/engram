@@ -922,12 +922,14 @@ function recentNotificationIntros(records: OptimisticRuleNotificationV1[], targe
 
 // Keep the stored v1 notice compatible with existing numbered replies.
 // Telegram uses the frozen intro, not a second random choice.
-export function telegramRuleNotice(record: OptimisticRuleNotificationV1): string {
+export function telegramRuleNotice(record: OptimisticRuleNotificationV1, { showHints = true } = {}): string {
   const {items, targetSession} = record;
-  if (!items.every(item => item.originalScope)) return record.messageText;
+  if (!items.every(item => item.originalScope)) {
+    return showHints ? record.messageText : record.messageText.replace(/\n\n(?:Правила уже применены\. Если хотите отменить|Если хотите отменить, ответьте|Для отмены ответьте:)[^\n]*$/u, "");
+  }
   const intro = record.messageText.startsWith("⭐") ? record.messageText.split("\n")[0] : "";
   const body = items.map(item => renderNoticeItem(item, targetSession, false)).join("\n\n");
-  const hint = items.length > 1
+  const hint = !showHints ? "" : items.length > 1
     ? "Чтобы изменить или отменить правило, ответьте мне и процитируйте его."
     : items[0].originalScope?.level === "person"
     ? "Можете ответить «для агента», «только здесь» или «отменить»."

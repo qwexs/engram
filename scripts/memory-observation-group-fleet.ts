@@ -34,7 +34,7 @@ try {
       console.error(JSON.stringify({ workspaceId: entry.id, exitCode: result.exitCode, timedOut: result.timedOut }));
       return result;
   });
-  const report = isolation ? await reportFleetResults({ schedulerId: manifest.schedulerId, results, config: isolation, notify: notifyFleetOperator }) : undefined;
+  const report = isolation ? await reportFleetResults({ quietRetries:true, schedulerId: manifest.schedulerId, results, config: isolation, notify: notifyFleetOperator }) : undefined;
   const completeness = isolation && completenessOwners.length ? await reportFleetCompleteness({config:isolation,
     results:completenessOwners.map(workspaceId=>{
       const entry=manifest.workspaces.find((w:any)=>w.id===workspaceId);
@@ -46,7 +46,7 @@ try {
     let worker:any;try{worker=JSON.parse(output??'');}catch{}
     return {...result,...(worker?.schema==='engram.memory-batch-live-run.v1'?{
       evaluatedSources:(worker.evaluations??[]).filter((e:any)=>['completed','duplicate'].includes(e.result.status)).reduce((n:number,e:any)=>n+(e.result.sourceCount??0),0),
-      pendingSources:worker.health?.pending,openDebt:worker.health?.sourceDebtOpen,
+      pendingSources:worker.health?.pending,stalledAdmission:worker.health?.admissionByStage,openDebt:worker.health?.sourceDebtOpen,
       executionErrors:worker.execution?.errors??[]}: {})};
   });
   console.log(JSON.stringify({ schema: "engram.memory-topic-fleet-result.v1", reportingVersion:2, schedulerId: manifest.schedulerId, reportMode:"compact-status-counts",results:summaries,

@@ -7,11 +7,12 @@ const {captureRuntimeConfigAsyncReader}=await import(sdk.resolve('openclaw/plugi
 await captureRuntimeConfigAsyncReader()();
 const {readSessionTranscriptVisibleMessageDelta:delta}=await import(sdk.resolve('openclaw/plugin-sdk/session-transcript-runtime'));
 const {sessionKey,sessionId,ids,runs,start}=JSON.parse(readFileSync(0,'utf8'));
-if(!/^agent:main:telegram:direct:\d+$/.test(sessionKey)||!sessionId||ids.length>64) throw Error('scope');
+const agentId=/^agent:([a-z0-9_-]+):telegram:(?:direct:\d+|group:-\d+:topic:\d+)$/.exec(sessionKey)?.[1];
+if(!agentId||!sessionId||ids.length>64) throw Error('scope');
 const entries=[];
-let cursor=start,bytes=0; const cursors=[];
+let cursor=start??undefined,bytes=0; const cursors=[];
 for(let page=0;page<512;page++){
- const p=await delta({agentId:'main',sessionKey,sessionId,cursor,maxMessages:256,maxBytes:8388608});
+ const p=await delta({agentId,sessionKey,sessionId,cursor,maxMessages:256,maxBytes:8388608});
  if(p.kind!=='page'||p.requiredBytes||!p.cursor||(p.hasMore&&p.cursor===cursor)||
     (bytes+=Buffer.byteLength(JSON.stringify(p)))>768*1024*1024)throw Error('incomplete');
  for(const {message:m,entryId,seq} of p.entries){

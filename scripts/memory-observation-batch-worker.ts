@@ -130,8 +130,26 @@ if (!dailyNote || projection.captureOwnership?.owner !== "observer") {
 }
 const topicWorkspace = isGroupProjectionSchema(projection.schema);
 let steeringBlocked = false;
-if (workspaceId === "main") {
-  try { checkPendingSteering(workspace); }
+let routesChecked=false;
+function verifyHostRoutes(){
+ if(routesChecked)return;
+if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA || projection.schema === PROJECT_SESSIONS_SCHEMA) {
+  const get = (path: string) => {
+    const result = spawnSync("openclaw", ["config", "get", path], { encoding: "utf8" });
+    if (result.status !== 0) throw new Error("topic host route read-back failed");
+    return JSON.parse(result.stdout);
+  };
+  const host = { agents: { entries: get("agents.entries") },
+    bindings: projection.schema === PROJECT_SESSIONS_SCHEMA ? [] : get("bindings") };
+  if (topicWorkspace) assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
+    workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+  else if (projection.schema === PROJECT_SESSIONS_SCHEMA) assertProjectWorkspace(host.agents.entries, workspace, workspaceId);
+  else assertPeerHostRoutes(host, workspace, workspaceId, projection.bindings);
+}
+ routesChecked=true;
+}
+{
+  try { checkPendingSteering(workspace,verifyHostRoutes); }
   catch { steeringBlocked = true; }
 }
 function workerReadback() {
@@ -158,19 +176,7 @@ if (memoryBatchIsIdle(workspace, topicWorkspace)) {
   });
   process.exit(execution.exitCode);
 }
-if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA || projection.schema === PROJECT_SESSIONS_SCHEMA) {
-  const get = (path: string) => {
-    const result = spawnSync("openclaw", ["config", "get", path], { encoding: "utf8" });
-    if (result.status !== 0) throw new Error("topic host route read-back failed");
-    return JSON.parse(result.stdout);
-  };
-  const host = { agents: { entries: get("agents.entries") },
-    bindings: projection.schema === PROJECT_SESSIONS_SCHEMA ? [] : get("bindings") };
-  if (topicWorkspace) assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
-    workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
-  else if (projection.schema === PROJECT_SESSIONS_SCHEMA) assertProjectWorkspace(host.agents.entries, workspace, workspaceId);
-  else assertPeerHostRoutes(host, workspace, workspaceId, projection.bindings);
-}
+verifyHostRoutes();
 const contracts = join(repository, "contracts", "memory-observation", "v1");
 const producerRegistry = readJson(join(contracts, "producer-registry.json"));
 const authorityPolicy = readJson(join(contracts, "authority-policy.json"));

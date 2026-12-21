@@ -19,3 +19,13 @@ test('reject other bindings, stale ownership and standalone sources',()=>{
  expect(verifySteering(cp,{...p,...patch},c,[u,f])).toBeFalsy();
  expect(verifySteering({...cp,runId:'R'},p,c,[u,f])).toBeFalsy();
 });
+test('non-owner topics require a matching actor and exact topic; no direct crossover',()=>{
+ const m={...u,owner:false,thread:12};
+ expect(verifySteering(cp,p,c,[m,f],false,'12')).toBe(true);
+ expect(verifySteering(cp,p,c,[m,f],false,'13')).toBeFalsy();
+ expect(verifySteering(cp,p,c,[m,f],false)).toBeFalsy();
+ expect(verifySteering(cp,p,c,[m,f],true,'12')).toBeFalsy();
+ expect(verifySteering(cp,p,c,[{...m,actor:'9'},f],false,'12')).toBeFalsy();
+ expect(verifySteering(cp,{...p,actorId:'9'},c,[m,f],false,'12')).toBeFalsy();
+ expect(verifySteering(cp,p,c,[{...m,thread:null},f],false,'12')).toBeFalsy();
+});

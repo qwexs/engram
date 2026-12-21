@@ -184,3 +184,15 @@ test('execution alerts identify each workspace, stage and timeout without raw di
  await reportFleetResults({...args,results:[{...result,executionErrors:['evaluation:terminal_failure'],workspaceId:'a'},{workspaceId:'b',exitCode:1,timedOut:true},{workspaceId:'c',exitCode:0,semanticStatus:'ok'}]});
  expect(messages).toHaveLength(2);expect(messages[1]).toContain('evaluation:terminal_failure');
 });
+test('quiet partial retry stays in journal; mixed errors, terminal and fleet failures still notify',async()=>{
+ const {args,config,messages}=fixture();
+ const a={workspaceId:'a',exitCode:1,semanticStatus:'error' as const,executionErrors:['evaluation:retry']};
+ const run=(results:any[])=>reportFleetResults({...args,results,quietRetries:true});
+ expect((await run([a,args.results[1]])).notification).toBe('retry_pending');
+ expect(readFileSync(join(config.stateDir,'latest.json'),'utf8')).toContain('evaluation:retry');
+ expect(messages).toHaveLength(0);
+ await run([a,{...a,workspaceId:'b'}]);
+ await run([{...a,executionErrors:['evaluation:terminal_failure']},args.results[1]]);
+ await run([{...a,timedOut:true},args.results[1]]);
+ expect(messages).toHaveLength(3);
+});

@@ -89,7 +89,7 @@ function atomicJson(path: string, value: unknown) {
 
 /** Caller holds the fleet lease. Persist failures before acknowledging partial success. */
 export async function reportFleetResults(args: {
-  schedulerId: string; results: FleetResult[]; config: FleetIsolation; now?: number;
+  schedulerId: string; results: FleetResult[]; config: FleetIsolation; now?: number; quietRetries?: boolean;
   notify: (message: string, route: FleetIsolation["operator"]) => Promise<void>;
 }) {
   const config = parseFleetIsolation(args.config), now = args.now ?? Date.now();
@@ -121,6 +121,11 @@ export async function reportFleetResults(args: {
     atomicJson(statePath, previous);
     return { ...summary, notification: "not_needed", exitCode: 0 };
   }
+  // Journal the failed pass; never acknowledge a notification we didn't send.
+  if(args.quietRetries && status==="partial_failure" && failures.every(r=>
+    r.exitCode===1 && !r.timedOut && r.semanticStatus==="error" && !r.blockedReasons?.length
+    && r.executionErrors?.length && r.executionErrors.every(code=>code==="evaluation:retry")))
+    return {...summary,notification:"retry_pending",exitCode:0};
   const failureKey=(r:FleetResult)=>[r.workspaceId,r.timedOut ? 'timeout' : r.exitCode ?? 'exception',r.semanticStatus??null,safeCodes(r.blockedReasons),safeCodes(r.executionErrors)];
   const receiptKeys=failures.map(r=>createHash('sha256').update(JSON.stringify({schedulerId:args.schedulerId,route:config.operator,failure:failureKey(r)})).digest('hex'));
   // Migrate an acknowledged v1 set without resending the same alert.

@@ -35,5 +35,5 @@ const common = {
 };
 const result = options["restore-defer-trace"]
   ? restoreLegacyDefer({ ...common, traceId: required(options, "restore-defer-trace") as Digest })
-  : options["review-skip-trace"] ? recoverReviewedSkip({...common,traceId:required(options,"review-skip-trace") as Digest}) : options["reconciled"] === true ? recoverReconciledBatch(common) : recoverTerminalBatch(common);
+  : options["review-skip-trace"] ? recoverReviewedSkip({...common,traceId:required(options,"review-skip-trace") as Digest}) : options["reconciled"] === true ? recoverReconciledBatch({...common,transportRetryOf:options["transport-retry-of"] ? required(options,"transport-retry-of") as Digest : undefined}) : recoverTerminalBatch(common);
 console.log(JSON.stringify(result, null, 2));

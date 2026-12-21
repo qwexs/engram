@@ -637,6 +637,7 @@ export function recoverTerminalBatch(options: {
  * reconciled job stays done: recovered rows form a new bundle under the current
  * producer. Old errors and receipts remain visible; no result is injected. */
 export function recoverReconciledBatch(options: {
+  transportRetryOf?: Digest;
   workspace: string; storeRoot: string; jobId: Digest;
   authorizedBy: string; authorizedAt: string; reason: string; apply?: boolean;
   now?: Date; faultAt?: BatchTerminalRecoveryFaultPoint;
@@ -664,13 +665,60 @@ export function recoverReconciledBatch(options: {
   if (!eligible.length || new Set(eligible.map((s:any)=>s.traceId)).size!==eligible.length) fail('QUEUE_INELIGIBLE','no unique exhausted contextual sources');
   const base={schema:'engram.memory-reconciled-recovery.v1',jobId:job.jobId,reconciliationId,
     authorizedBy:options.authorizedBy,authorizedAt:options.authorizedAt,reason:options.reason,traceIds:eligible.map((s:any)=>s.traceId)};
-  const recoveryId=valueDigest(base),path=join(root,'recoveries',key,digestKey(recoveryId));
+  // One nested retry only. Preserve the single parent required by reconciled-completion.
+  const prior=options.transportRetryOf;
+  if(prior && !/^sha256:[0-9a-f]{64}$/.test(prior))fail('INVALID_AUTHORIZATION','invalid recovery id');
+  const parent=join(root,'recoveries',key);
+  const retryPath=prior ? join(parent,digestKey(prior),'transport-retry') : null;
+  const verifyPrior=()=>{
+    if(!prior || !retryPath)return;
+    if(!sameValue(readJson(join(root,'done',key+'.json')),reconciliation)
+      || !sameValue(readJson(join(root,'reconciliations',key+'.json')),reconciliation)
+      || !sameValue(readJson(join(root,'jobs',key+'.json')),job)
+      || existsSync(join(root,'contextual-results',key+'.json')) || existsSync(join(root,'terminals',key+'.json'))
+      || (existsSync(observationRoot) && readdirSync(observationRoot).filter(n=>n.endsWith('.json')).some(n=>readJson<any>(join(observationRoot,n)).bundleId===job.bundle.bundleId)))
+      fail('EFFECTS_EXIST','transport retry requires original unchanged job without results');
+    const directory=join(parent,digestKey(prior));
+    const completed=readJson<any>(join(directory,'completed.json'));
+    const auth=readJson<any>(join(directory,'authorization.json'));
+    const priorBase={...base,authorizedAt:completed.authorizedAt,authorizedBy:completed.authorizedBy,reason:completed.reason};
+    if(valueDigest(priorBase)!==prior || !sameValue(completed,{...priorBase,recoveryId:prior,status:'requeued'})
+      || !sameValue(auth,{...priorBase,recoveryId:prior,queues:auth.queues})
+      || !Array.isArray(auth.queues) || auth.queues.length!==eligible.length || eligible.length!==reconciliation.sources.length
+      || !instant(completed.authorizedAt) || Date.parse(options.authorizedAt)>(options.now??new Date()).getTime())
+      fail('AUTHORIZATION_CONFLICT','invalid prior recovery');
+    const diagnostics=join(root,'contextual-failures',key);
+    const failures=readdirSync(diagnostics).filter(n=>n.endsWith('.json')).map(n=>readJson<any>(join(diagnostics,n)))
+      .filter(x=>Date.parse(x.failedAt)>Date.parse(completed.authorizedAt)).sort((x,y)=>Date.parse(x.failedAt)-Date.parse(y.failedAt));
+    if(failures.length!==2)fail('QUEUE_INELIGIBLE','expected one exhausted pair of provider failures');
+    for(const {diagnosticId,...detail} of failures){
+      if(valueDigest(detail)!==diagnosticId || detail.schema!=='engram.memory-contextual-failure.v1'
+        || detail.jobId!==job.jobId || detail.bundleId!==job.bundle.bundleId || detail.evaluationPolicyDigest!==job.evaluationPolicyDigest
+        || !sameValue(detail.traceIds,base.traceIds) || detail.diagnostic?.stage!=='provider' || detail.diagnostic.code!=='MODEL_RUN_FAILED'
+        || Date.parse(detail.failedAt)>=Date.parse(options.authorizedAt))fail('QUEUE_INELIGIBLE','unverified provider failure');
+    }
+    const terminalAt=failures[1].failedAt;
+    for(const [i,s] of auth.queues.entries()){
+      const source=reconciliation.sources[i];
+      if(s.traceId!==source.traceId || s.original.traceId!==s.traceId || s.originalDigest!==source.queueDigest
+        || valueDigest(s.original)!==s.originalDigest || s.original.maxAttempts!==2 || s.original.attempt!==2
+        || s.requeuedDigest!==valueDigest(s.requeued) || !sameValue(s.requeued,recoveredQueue(s.original,completed.authorizedAt))
+        || valueDigest(readJson(join(state,'evidence',digestKey(s.traceId)+'.json')))!==s.evidenceDigest)
+        fail('AUTHORIZATION_CONFLICT','prior queue or evidence changed');
+      // Bind only the three clock fields changed by the two ledger retries.
+      eligible[i]={...source,queueDigest:valueDigest({...s.original,terminalAt,updatedAt:terminalAt,
+        nextAttemptAt:new Date(Date.parse(failures[0].failedAt)+300000).toISOString()})};
+    }
+  };
+  const retryBase=prior?{...base,transportRetryOf:prior}:base;
+  const recoveryId=valueDigest(retryBase),path=retryPath??join(parent,digestKey(recoveryId));
   const authPath=join(path,'authorization.json'),completePath=join(path,'completed.json');
-  const plan={...base,recoveryId,status:'requeued'};
+  const plan={...retryBase,recoveryId,status:'requeued'};
   if (existsSync(completePath)) {
     if (!sameValue(readJson(completePath),plan)) fail('COMPLETION_CONFLICT','recovery receipt changed');
     return plan;
   }
+  verifyPrior();
   const readQueue=(trace:Digest)=>readJson<LedgerQueueRecordV1>(join(state,'queues/evaluator',digestKey(trace)+'.json'));
   const snapshots: RecoveryQueueSnapshot[] = existsSync(authPath) ? readJson<any>(authPath).queues : eligible.map((source:any)=>{
     const original=readQueue(source.traceId),evidence=readJson<any>(join(state,'evidence',digestKey(source.traceId)+'.json'));
@@ -679,7 +727,7 @@ export function recoverReconciledBatch(options: {
     const requeued=recoveredQueue(original,options.authorizedAt);
     return {traceId:source.traceId,original,originalDigest:valueDigest(original),requeued,requeuedDigest:valueDigest(requeued),evidenceDigest:valueDigest(evidence),evidenceExpiresAt:evidence.expiresAt};
   });
-  const authorization={...base,recoveryId,queues:snapshots};
+  const authorization={...retryBase,recoveryId,queues:snapshots};
   if (existsSync(authPath) && !sameValue(readJson(authPath),authorization)) fail('AUTHORIZATION_CONFLICT','authorization identity changed');
   const check=()=>{
     if (snapshots.length!==eligible.length || new Set(snapshots.map(s=>s.traceId)).size!==snapshots.length) fail('AUTHORIZATION_CONFLICT','queue coverage changed');
@@ -696,7 +744,7 @@ export function recoverReconciledBatch(options: {
   if (!options.apply) return {...plan,status:'planned'};
   const release=acquireRecoveryLock(join(state,'locks/evaluator.worker'),recoveryId);
   try {
-    check();writeImmutableExact(authPath,authorization);injectFault(options,'after_authorization');
+    verifyPrior();check();writeImmutableExact(authPath,authorization);injectFault(options,'after_authorization');
     for(const s of snapshots) {
       const current=valueDigest(readQueue(s.traceId));
       if(current===s.originalDigest) writeAtomic(join(state,'queues/evaluator',digestKey(s.traceId)+'.json'),s.requeued);

@@ -438,3 +438,29 @@ for(const mode of ['missing_authorization','changed_queue','changed_result','cha
  expect(()=>publishReconciledCompletion(options)).toThrow();expect(readFileSync(donePath,'utf8')).toBe(old);
  expect(existsSync(join(journal,'superseded-done.json'))).toBe(false);
 });
+
+for(const mode of ['success','queue-change','wrong-stage','interrupted'])test('single nested transport repair: '+mode,()=>{
+ const f=reconciledFixture(), input={...recoveryInput(f),now:f.now,apply:true};
+ const parent=recoverReconciledBatch(input);
+ const path=join(f.root,'recoveries',f.jobId.slice(7),parent.recoveryId.slice(7));
+ const proof=readFileSync(join(path,'completed.json'),'utf8');
+ const original=JSON.parse(readFileSync(join(path,'authorization.json'),'utf8')).queues[0].original;
+ const job=JSON.parse(readFileSync(join(f.root,'jobs',f.jobId.slice(7)+'.json'),'utf8'));
+ const terminalAt='2026-09-03T19:20:00.000Z';
+ for(const failedAt of ['2026-09-03T19:10:00.000Z',terminalAt]){
+  const detail={schema:'engram.memory-contextual-failure.v1',jobId:f.jobId,bundleId:job.bundle.bundleId,
+    evaluationPolicyDigest:job.evaluationPolicyDigest,traceIds:[f.traceId],failedAt,
+    diagnostic:{stage:mode==='wrong-stage'?'validation':'provider',code:'MODEL_RUN_FAILED'}};
+  write(join(f.root,'contextual-failures',f.jobId.slice(7),sha256(detail).slice(7)+'.json'),{...detail,diagnosticId:sha256(detail)});
+ }
+ const q=join(f.state,'queues/evaluator',f.traceId.slice(7)+'.json');
+ write(q,{...original,terminalAt,updatedAt:terminalAt,nextAttemptAt:'2026-09-03T19:15:00.000Z',attempt:mode==='queue-change'?1:2});
+ const retry={...input,transportRetryOf:parent.recoveryId,authorizedAt:'2026-09-03T19:30:00.000Z'};
+ if(mode==='queue-change'||mode==='wrong-stage'){expect(()=>recoverReconciledBatch(retry)).toThrow();return;}
+ if(mode==='interrupted')expect(()=>recoverReconciledBatch({...retry,faultAt:'after_queue_requeue'})).toThrow();
+ expect(recoverReconciledBatch(retry).status).toBe('requeued');
+ expect(JSON.parse(readFileSync(q,'utf8')).attempt).toBe(0);
+ expect(recoverReconciledBatch(retry).status).toBe('requeued');
+ expect(()=>recoverReconciledBatch({...retry,reason:'another'})).toThrow();
+ expect(readFileSync(join(path,'completed.json'),'utf8')).toBe(proof);
+});

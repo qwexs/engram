@@ -454,7 +454,8 @@ export async function runContextualShadow(options: {
         // Never persist provider messages, stack traces, source text or credentials.
         const code = (error as {code?: unknown})?.code;
         throw new ContextualEvaluationError({stage: "provider", code:
-            typeof code === "string" && ["MODEL_RUN_FAILED", "MODEL_RUN_TIMEOUT", "INVALID_READBACK", "INVALID_CONFIG", "UNSUPPORTED_REQUEST"].includes(code)
+            typeof code === "string" && ["MODEL_RUN_FAILED", "MODEL_RUN_STDIN_SDK_FAILED", "MODEL_RUN_STDIN_INPUT_FAILED",
+                "MODEL_RUN_STDIN_CONFIG_FAILED", "MODEL_RUN_STDIN_GATEWAY_FAILED", "MODEL_RUN_TIMEOUT", "INVALID_READBACK", "INVALID_CONFIG", "UNSUPPORTED_REQUEST"].includes(code)
                 ? code : "PROVIDER_EXCEPTION"});
     }
     const outputMeta = {outputLength: response.output.length, outputDigest: sha256(response.output)};

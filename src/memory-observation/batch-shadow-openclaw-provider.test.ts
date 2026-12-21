@@ -201,3 +201,15 @@ test("the CLI preserves explicit thinking levels and rejects malformed levels", 
   await expect(provider({ ...request, thinking: "unbounded" as any })).rejects.toMatchObject({ code: "UNSUPPORTED_REQUEST" });
   expect(calls).toHaveLength(4);
 });
+
+test("large request failures expose only fixed transport stages", async () => {
+  for (const stage of ["SDK", "INPUT", "CONFIG", "GATEWAY", "private"]) {
+    const marker = "MODEL_RUN_STDIN_" + stage + "_FAILED";
+    const run = openClawRawModelRunProvider({ cwd: "/tmp", execute: () => ({
+      status: 1, signal: null, stdout: "", stderr: "private warning\n" + marker + "\n",
+    }) });
+    const error = await run({ ...request, prompt: "я".repeat(60000) }).catch(e => e);
+    expect(error.code).toBe(stage === "private" ? "MODEL_RUN_FAILED" : marker);
+    expect(error.message).not.toContain("private");
+  }
+});

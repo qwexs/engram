@@ -105,6 +105,13 @@ export function openClawRawModelRunProvider(options: {
       "--prompt", request.prompt,
     ], { cwd: options.cwd, timeout, maxBuffer });
     if (execution.error || execution.status !== 0 || execution.signal !== null) {
+      if (large) {
+        const marker = execution.stderr.trim().split("\n").at(-1);
+        if (marker && /^MODEL_RUN_STDIN_(SDK|INPUT|CONFIG|GATEWAY)_FAILED$/.test(marker)) {
+          fail(marker, "OpenClaw stdin model-run failed");
+        }
+        fail("MODEL_RUN_FAILED", "OpenClaw stdin subprocess failed");
+      }
       const detail = execution.error?.message ?? execution.stderr.trim() ?? `exit=${String(execution.status)}`;
       fail("MODEL_RUN_FAILED", `OpenClaw raw model-run failed: ${detail.slice(0, 500)}`);
     }

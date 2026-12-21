@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
+let stage = "SDK";
 try {
   const [commandFlag, command, timeoutFlag, timeoutText, ...extra] = process.argv.slice(2);
   const timeout = Number(timeoutText);
@@ -15,8 +16,7 @@ try {
   const executable = candidates.find(p => existsSync(p) && statSync(p).isFile());
   if (!executable) throw Error("OPENCLAW_COMMAND_UNAVAILABLE");
   const require = createRequire(realpathSync(executable));
-  const sdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/gateway-runtime")).href);
-  const configSdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/config-runtime")).href);
+  stage = "INPUT";
   const raw = readFileSync(0, "utf8");
   if (Buffer.byteLength(raw) > 2 * 1024 * 1024) throw Error("INPUT_BOUND_EXCEEDED");
   const input = JSON.parse(raw);
@@ -24,13 +24,20 @@ try {
     || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/.test(input.model ?? "")
     || (input.thinking !== undefined && !["off", "low", "medium", "high"].includes(input.thinking))
     || typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("INVALID_MODEL_REQUEST");
-  const config = configSdk.loadConfig();
+  stage = "SDK";
+  const sdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/gateway-runtime")).href);
+  const configSdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/runtime-config-snapshot")).href);
+  stage = "CONFIG";
+  const readConfig = configSdk.captureRuntimeConfigAsyncReader();
+  await readConfig();
+  const config = configSdk.readRuntimeConfig();
   const entries = config.agents?.entries ?? {};
   const ids = Array.isArray(entries) ? entries.map(x => x.id) : Object.keys(entries);
   const agentId = config.agents?.defaults?.systemAgent?.agentId ?? (ids.length === 1 ? ids[0] : null);
   if (!agentId || !ids.includes(agentId)) throw Error("MODEL_RUN_AGENT_UNAVAILABLE");
   const slash = input.model.indexOf("/");
   const sessionId = `model-run-${randomUUID()}`;
+  stage = "GATEWAY";
   const response = await sdk.callGatewayFromCli("agent", { timeout: String(timeout), expectFinal: true, json: true }, {
     agentId, sessionId, sessionKey: `agent:${agentId}:${sessionId}`,
     message: input.prompt, provider: input.model.slice(0, slash), model: input.model.slice(slash + 1),
@@ -47,6 +54,6 @@ try {
   }));
 } catch {
   // Prompts, credentials and arbitrary SDK diagnostics must not reach logs.
-  process.stderr.write("MODEL_RUN_STDIN_TRANSPORT_FAILED\n");
+  process.stderr.write(`MODEL_RUN_STDIN_${stage}_FAILED\n`);
   process.exitCode = 1;
 }

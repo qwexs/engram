@@ -127,3 +127,11 @@ test("only digest-verified accounting reconciliation closes batch backlog", asyn
   f.put(`${base}/done`, jobId.slice(7), { ...done, reason: "tampered" });
   expect(memoryWorkerHealth(f.root)).toMatchObject({ batchPending: 1, corruptRecords: 1, status: "degraded" });
 });
+test("stalled pre-admission is attributed before TTL, fresh sources are excluded",()=>{
+ const f=fixture(),now=new Date('2026-12-21T12:00:00Z');
+ for(const [name,stage,h] of [['a','persisted',10],['b','received',10],['c','run_attached',11.9]] as const)
+  f.put('pre-admission/checkpoints',name,{stage,createdAt:new Date(+now-(12-h)*3600000).toISOString(),expiresAt:'2026-12-24T00:00:00Z'});
+ const report=memoryWorkerHealth(f.root,now);
+ expect(report.admissionByStage).toMatchObject({persisted:1,received:1,run_attached:0});
+ expect(report.reasons).toContain('stalled_admission_persisted');
+});

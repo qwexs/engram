@@ -7,6 +7,7 @@ import { modelTransitionBlockReason } from "../src/memory-observation/model-tran
 import { readExecutionProfiles, defaultProfilePolicy, jobProfilePolicy, authorizeProfileOperation, configuredProviderBoundary, legacyPolicy, batchJobHasSavedResult } from "../src/memory-observation/execution-profiles.ts";
 import { isGroupProjectionSchema, assertGroupHostRoutes } from "../src/memory-observation/group-bindings.ts";
 import { assertSourceDebtPurgeSafe, scanSourceDebt } from "../src/memory-observation/source-debt.ts";
+import { checkPendingSteering } from "../src/memory-observation/steering-admission.ts";
 import { memoryWorkerHealth } from "../src/memory-observation/worker-health.ts";
 import { memoryWorkerRunResult } from "../src/memory-observation/worker-run-result.ts";
 import { resolveCanaryQmdRuntimeBinding } from "../src/memory-observation/qmd-binding-preflight.ts";
@@ -128,12 +129,25 @@ if (!dailyNote || projection.captureOwnership?.owner !== "observer") {
   throw new Error("batch canary binding, daily-note consumer, or observer ownership is unavailable");
 }
 const topicWorkspace = isGroupProjectionSchema(projection.schema);
+let steeringBlocked = false;
+if (workspaceId === "main") {
+  try { checkPendingSteering(workspace); }
+  catch { steeringBlocked = true; }
+}
+function workerReadback() {
+  const report = memoryWorkerHealth(workspace);
+  if (steeringBlocked) {
+    report.status = "degraded";
+    report.reasons.push("steering_evidence_unavailable");
+  }
+  return report;
+}
 if (memoryBatchIsIdle(workspace, topicWorkspace)) {
   const idle = { status: "idle" };
   // Indexing completes outside this Worker. An empty evaluator queue must not
   // prevent later proof/certificate reconciliation of already-written sources.
   scanSourceDebt(workspace, new Date(), { stopExpiredRecovery: true });
-  const health = memoryWorkerHealth(workspace);
+  const health = workerReadback();
   const execution = memoryWorkerRunResult();
   emitRun({
     schema: "engram.memory-batch-live-run.v1", workspaceId, schedulerId: batch.schedulerId,
@@ -526,7 +540,7 @@ const apply = applications[0]?.result ?? { status: "idle" }, applyScope = applic
 const domains = isGroupProjectionSchema(projection.schema)
   ? await consumeTopicDomainReceipts({ workspace, workspaceId, expectedPluginDigest }) : null;
 scanSourceDebt(workspace, new Date(), { stopExpiredRecovery: true });
-const health = memoryWorkerHealth(workspace);
+const health = workerReadback();
 if(qualityBlockers.size){health.status="degraded";health.reasons.push("quality_pending_bundle_requires_reconciliation",...new Set(qualityBlockers.values()));}
 if(historicalBlockers.size){health.status="degraded";health.reasons.push(...new Set(historicalBlockers.values()));}
 const execution = memoryWorkerRunResult({ evaluations: evaluations.map(entry => entry.result),

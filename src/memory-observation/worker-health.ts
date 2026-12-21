@@ -226,6 +226,9 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
     }));
   const expiredClaims = [...pending, ...dailyPending].filter(row => row.value.status === "claimed"
     && Number.isFinite(Date.parse(row.value.claimedAt)) && now.getTime() - Date.parse(row.value.claimedAt) > claimTtlSeconds * 1000).length;
+  const stalledAdmission = admissionPending.filter(row => age(row)>staleAfterSeconds);
+  const admissionByStage = Object.fromEntries(ADMISSION_CHECKPOINT_STAGES.map(stage =>
+    [stage, stalledAdmission.filter(row => row.value.stage === stage).length]));
   const stalled = Object.values(stages).some(stage => stage.stale || stage.overdue);
   const totalPending = pending.length + dailyPending.length + admissionPending.length + batchPending.length + completionPending;
   return { completeness, sourceDebtOpen: completeness.openIds.length, sourceDebtClosed: completeness.closedIds.length, sourceDebtWrittenOff: completeness.writtenOffIds?.length ?? 0,
@@ -235,9 +238,10 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
     pending: pending.length, totalPending, waitingContext: waiting.length, expiredWaitingContext, terminalFailures: failures.length, historicalTerminalFailures: historicalFailures.length, admissionGaps: gaps.length,
     recoveredAdmissionGaps: recovered.length, historicalAdmissionGaps: historicalGaps.length, nativeCommandGaps: nativeCommandGaps.length,
     dailyPending: dailyPending.length, qmdPending: dailyPending.filter(row => row.value.status === "qmd_pending" || row.value.phase === "qmd").length,
-    admissionPending: admissionPending.length, batchPending: batchPending.length, recoveredBatchJobs: recoveredJobs.length, expiredClaims,
+    admissionByStage, admissionPending: admissionPending.length, batchPending: batchPending.length, recoveredBatchJobs: recoveredJobs.length, expiredClaims,
     dailyFailures: dailyFailures.length, oldestPendingAgeSeconds: Math.max(0, ...Object.values(stages).map(stage => stage.oldestPendingAgeSeconds)),
     stages, corruptRecords: errors.length, errors,
     reasons: [...new Set([...failures, ...dailyFailures].map(row => String(row.value.reasonCode))
+      .concat([...new Set(stalledAdmission.map(row => "stalled_admission_"+row.value.stage))])
       .concat(expiredWaitingContext ? ["semantic_batch_defer_expired"] : []))].sort() };
 }

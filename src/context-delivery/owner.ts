@@ -131,6 +131,8 @@ export class ContextDeliveryOwner {
     }
     const target = buildRuleContextTarget({ workspaceId: id, scope, domainName, personSubjects });
 
+    if (scope.kind === "topic-thread" || scope.kind === "group-direct") target.telegramGroupId = scope.chatId;
+
     let kgAuthorized = false;
     try {
       kgAuthorized = authorizeKgContext({ workspace, workspaceId: id, scope });

@@ -9,15 +9,16 @@ import { join, resolve, sep } from "node:path";
 import { atomicWriteJson } from "./legacy-migration";
 
 type JsonObject = Record<string, any>;
-type ScopeLevel = "company" | "workspace" | "domain" | "person";
+type ScopeLevel = "group" | "company" | "workspace" | "domain" | "person";
 
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SCOPE_ORDER: Record<ScopeLevel, number> = {
   company: 0,
   workspace: 1,
-  domain: 2,
-  person: 3,
+  group: 2,
+  domain: 3,
+  person: 4,
 };
 
 export type RuleContextSessionKindV1 =
@@ -33,6 +34,7 @@ export interface RuleContextTargetV1 {
   domainSubjects: readonly string[];
   personSubjects: readonly string[];
   multiPerson: boolean;
+  telegramGroupId?: string;
 }
 
 export interface ResolvedRuleContextEntryV1 {
@@ -131,7 +133,7 @@ function validRule(value: JsonObject): value is JsonObject & {
   return value.schema === "oll.adaptation-rule.v1"
     && UUID_RE.test(String(value.id || ""))
     && typeof value.workspaceId === "string"
-    && value.scope && ["company", "workspace", "domain", "person"].includes(value.scope.level)
+    && value.scope && ["company", "workspace", "group", "domain", "person"].includes(value.scope.level)
     && typeof value.scope.subject === "string" && value.scope.subject.length > 0
     && Number.isInteger(value.revision) && value.revision >= 1
     && DIGEST_RE.test(String(value.contentDigest || ""))
@@ -142,6 +144,9 @@ function matchesTarget(rule: JsonObject, target: RuleContextTargetV1): boolean {
   if (rule.scope.level === "company") return true;
   if (rule.workspaceId !== target.workspaceId) return false;
   if (rule.scope.level === "workspace") return rule.scope.subject === target.workspaceId;
+  if (rule.scope.level === "group") return target.multiPerson
+    && (target.sessionKind === "topic-thread" || target.sessionKind === "group-direct")
+    && /^-[1-9]\d*$/.test(rule.scope.subject) && target.telegramGroupId === rule.scope.subject;
   if (rule.scope.level === "domain") return target.domainSubjects.includes(rule.scope.subject);
   return !target.multiPerson && target.personSubjects.includes(rule.scope.subject);
 }
@@ -198,6 +203,7 @@ function targetDigest(target: RuleContextTargetV1): `sha256:${string}` {
     domainSubjects: [...target.domainSubjects].sort(),
     personSubjects: [...target.personSubjects].sort(),
     multiPerson: target.multiPerson,
+    ...(target.telegramGroupId ? { telegramGroupId: target.telegramGroupId } : {}),
   }));
 }
 
@@ -338,15 +344,16 @@ export function preflightRuleActivation(options: {
 }): RuleActivationPreflightV1 {
   const scope = options.candidateRule?.scope || {};
   const level = scope.level as ScopeLevel;
-  if (!["company", "workspace", "domain", "person"].includes(level)) {
+  if (!["company", "workspace", "group", "domain", "person"].includes(level)) {
     throw new Error("candidate rule has an invalid scope");
   }
   const target: RuleContextTargetV1 = {
     workspaceId: options.workspaceId,
-    sessionKind: level === "domain" ? "topic-thread" : level === "person" ? "peer-direct" : "main",
+    sessionKind: level === "group" ? "group-direct" : level === "domain" ? "topic-thread" : level === "person" ? "peer-direct" : "main",
     domainSubjects: level === "domain" ? [String(scope.subject)] : [],
     personSubjects: level === "person" ? [String(scope.subject)] : [],
-    multiPerson: level === "domain",
+    multiPerson: level === "domain" || level === "group",
+    ...(level === "group" ? { telegramGroupId: String(scope.subject) } : {}),
   };
   const resolution = resolveRuleContext({
     workspace: options.workspace,

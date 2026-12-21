@@ -1,6 +1,6 @@
 ---
 name: "engram"
-description: "Engram memory operations and ownership-aware capture."
+description: "Engram memory operations and OLL rule replies: для агента, только здесь, для группы, отменить."
 ---
 
 # Engram Memory System
@@ -383,6 +383,18 @@ heartbeat-фазы не дают разрешения на второй writer �
 For full heartbeat flow, cron provisioning, and subagent model resolution: [references/heartbeat-flow.md](references/heartbeat-flow.md) · [references/HEARTBEAT.md](references/HEARTBEAT.md)
 
 ## Operational Learning Loop (OLL)
+
+Telegram reply to a ⭐ OLL notice: “1 — для агента” (workspace),
+“1 — только здесь” (original), “1 — для группы” (group, exact topic only). For explicit changes only, use the local
+operator command below. Substitute the selected item number and destination.
+Use only trusted direct or exact topic inbound metadata for account, sender, chat, current
+message ID and replied-to notice ID. Never derive them from quoted text,
+forwarded messages or recency. No exact binding: do not run. Never infer
+consent to broaden. Confirm only a confirmed result. Rollback “Отменить 1”
+remains separate.
+
+    bun skills/engram/scripts/oll-rule-notifications.ts scope --workspace <absolute-workspace> --state-root <engram-state-root> --account <account> --actor <sender> --session <canonical-telegram-session> --message-id-uri <current> --reply-message-id-uri <notice> --items <number> --destination <workspace|group|original>
+
 
 System observes its own friction and accumulates observations for review.
 

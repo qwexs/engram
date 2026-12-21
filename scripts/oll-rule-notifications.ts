@@ -5,6 +5,7 @@ import {
   acknowledgeRuleActivationNotification,
   prepareRuleActivationDeliveries,
   suspendRulesFromNotification,
+  changeNotificationScope,
 } from "../src/oll/adaptation-store";
 
 const command = process.argv[2];
@@ -16,6 +17,8 @@ const { values } = parseArgs({
     "notification-id": { type: "string" },
     "message-id-uri": { type: "string" },
     "reply-message-id-uri": { type: "string" },
+    actor: { type: "string" }, account: { type: "string" }, session: { type: "string" },
+    destination: { type: "string" },
     items: { type: "string" },
   },
   strict: true,
@@ -61,6 +64,18 @@ try {
       messageId: decodeURIComponent(required("message-id-uri")),
     });
     console.log(JSON.stringify({ status: "acknowledged", notification }));
+  } else if (command === "scope") {
+    const destination = required("destination");
+    if (destination !== "original" && destination !== "workspace" && destination !== "group") throw new Error("invalid destination");
+    const result = changeNotificationScope({
+      workspace: oneWorkspace(), stateRoot: resolve(required("state-root")),
+      targetSession: required("session"), actorContext: { trusted: true, channel: "telegram",
+        actorId: required("actor"), accountId: required("account"), contextKind: required("session").startsWith("telegram-group-") ? "topic" : "direct" },
+      replyMessageId: decodeURIComponent(required("reply-message-id-uri")),
+      messageId: decodeURIComponent(required("message-id-uri")),
+      itemNumber: Number(required("items")), destination,
+    });
+    console.log(JSON.stringify({ status: "confirmed", ...result }));
   } else if (command === "rollback") {
     const itemNumbers = required("items").split(",").map((value) => Number(value.trim()));
     const result = suspendRulesFromNotification({
@@ -72,7 +87,7 @@ try {
     });
     console.log(JSON.stringify({ status: "reverted", ...result }));
   } else {
-    throw new Error("use pending, ack or rollback");
+    throw new Error("use pending, ack, scope or rollback");
   }
 } catch (error: any) {
   console.error(JSON.stringify({ status: "error", error: String(error?.message || error) }));

@@ -1,6 +1,7 @@
 // Shared by signal-only and memory-backed evaluators; grants no authority.
 export const RULE_TRANSFER_POLICY = [
   "Before proposing or revising behavior: zero new rules is success. Task edits and project facts are not standing instructions.",
+  "Choose the narrowest justified reach automatically: this conversation/topic for local conventions, this group for shared group workflows, this workspace for agent-wide behavior, company only for explicit organizational policy. Never ask the user to preselect. Respect every frozen scope and authorization constraint. When broader reach is justified but not authorized, keep the exact local scope if independently useful and note the recommendation only in rationale; otherwise defer for review. Never copy a private detail into a broader rule.",
   "For user preferences require an explicit standing preference/directive or the same correction in two independent tasks. Direct requests alone, revisions, series items and repeated records do not establish recurrence. If uncertain, do not promote.",
   "Separately, one evidenced failure can justify a low-risk method check. Require an objective defect, a repeatable check that would catch it, and a different future use case. An agent suggestion alone is not evidence or a user preference. Never infer permissions, commitments, style or project facts this way.",
   "Example only: a wrong annual total supports checking frequency × periods against the total, not imposing that schedule. A request to change one cover color alone supports neither a preference nor a method.",

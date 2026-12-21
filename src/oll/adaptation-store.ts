@@ -836,6 +836,7 @@ export interface OptimisticRuleNotificationV1 {
     number: number;
     ruleId: string;
     ruleRevision: number;
+    originalScope?: AdaptationScope;
     ruleText: string;
     status: "active" | "suspended";
     operationId?: string;
@@ -926,9 +927,21 @@ function notificationText(
   recentIntros: string[],
 ): string {
   // Keep the number literal in Telegram's Markdown renderer, not a list marker.
-  const numbered = items.map((item) => `> **${item.number}.** ${notificationRuleText(item.ruleText, targetSession)}`).join("\n\n");
+  const numbered = items.map(item => {
+    const level = item.originalScope?.level;
+    const where = level === "company" ? "во всей компании"
+      : level === "workspace" ? "во всех чатах и темах этого агента"
+      : level === "person" ? "только в личной переписке"
+      : targetSession.includes("-topic-") ? "только в этой теме"
+      : targetSession.startsWith("telegram-group-") ? "в этой группе" : "в этом чате";
+    return `> **${item.number}.** ${notificationRuleText(item.ruleText, targetSession)}\n\n📍 Буду учитывать ${where}.`;
+  }).join("\n\n");
   const intro = notificationIntro(items, planId, recentIntros);
-  const message = `${intro}\n\n${numbered}\n\nПравила уже применены. Если хотите отменить, ответьте на это сообщение и укажите пункты.`;
+  const hint = targetSession.startsWith("telegram-direct-") && items.some(i => i.originalScope?.level === "person")
+    ? " Если правило пригодится и в других чатах, ответьте «1 — для агента». Вернуть обратно — «1 — только здесь»."
+    : targetSession.includes("-topic-") && items.some(i => i.originalScope?.level === "domain")
+    ? " Чтобы изменить область, администратор с нужными правами может ответить «1 — для группы», «1 — для агента» или «1 — только здесь»." : "";
+  const message = `${intro}\n\n${numbered}\n\nЕсли хотите отменить, ответьте «Отменить 1».${hint}`;
   if (items.length === 1 && message.length > TELEGRAM_MESSAGE_LIMIT) {
     return `${numbered}\n\nДля отмены ответьте: «Отменить 1».`;
   }
@@ -966,6 +979,7 @@ function ensureRuleActivationNotification(options: {
     number: 1,
     ruleId: options.rule.id,
     ruleRevision: options.rule.revision,
+    originalScope: options.rule.scope,
     ruleText: options.rule.rule,
     status: "active",
   }];
@@ -1344,5 +1358,91 @@ export function manageReviewedRule(options: {
       atomicWriteJson(join(paths.root, artifactRef), next);
     }
     return { operationId, dryRun: !!options.dryRun, changes: changes.filter(Boolean).length };
+  });
+}
+
+// An explicit operator reply is a new decision, never an elevation by the evaluator.
+export function changeNotificationScope(options: {
+  workspace: string; stateRoot: string; actorContext: TrustedActorContext;
+  targetSession: string; replyMessageId: string; itemNumber: number;
+  destination: "original" | "workspace" | "group"; messageId: string;
+}) {
+  const paths = storePaths(options.workspace);
+  return withPathsLock(paths, () => {
+    const cfg = workspaceConfig(paths.workspace, options.stateRoot);
+    const actor = options.actorContext;
+    const topic = /^telegram-group-(-[1-9]\d*)-topic-[1-9]\d*$/.exec(options.targetSession);
+    if (cfg.mode !== "active" || !actor.trusted || actor.channel !== "telegram"
+        || !/^[1-9]\d*$/.test(actor.actorId)
+        || (topic ? actor.contextKind !== "topic" : actor.contextKind !== "direct"
+          || options.targetSession !== "telegram-direct-" + actor.actorId)
+        || ![options.messageId, options.replyMessageId].every(i => /^[1-9]\d*$/.test(i))
+        || BigInt(options.messageId) <= BigInt(options.replyMessageId)
+        || !["original", "workspace", "group"].includes(options.destination)
+        || (!topic && options.destination === "group")) throw new Error("invalid scope request");
+    const records = readRuleActivationNotifications(paths).filter(r => r.workspaceId === cfg.workspaceId
+      && r.targetSession === options.targetSession && r.messageId === options.replyMessageId
+      && ["delivered", "partially_reverted"].includes(r.status));
+    const item = records.length === 1 && records[0].items.find(i => i.number === options.itemNumber);
+    if (!item || item.status !== "active" || !item.originalScope) throw new Error("no matching notice");
+    if (topic) {
+      const bound = cfg.config.oll.candidateScopeRegistry?.sourceAuthorities?.daily?.[options.targetSession];
+      if (item.originalScope.level !== "domain" || bound?.level !== "domain"
+          || item.originalScope.subject !== bound.subject) throw new Error("wrong topic");
+      assertScopeOwned(paths, cfg.workspaceId, item.originalScope);
+    } else if (item.originalScope.level !== "person"
+        || !["telegram:" + actor.actorId, "telegram:user:" + actor.actorId].includes(item.originalScope.subject))
+      throw new Error("no matching private rule");
+    const path = join(paths.rules, safeId(item.ruleId, "ruleId") + ".json");
+    const rule = readJson(path);
+    const last = rule.scopeReply;
+    if (rule.workspaceId !== cfg.workspaceId || rule.id !== item.ruleId || rule.rule !== item.ruleText
+        || rule.status !== "active" || rule.supersededBy || rule.contentDigest !== contentDigestForRule(rule)
+        || (last ? last.notificationId !== records[0].notificationId || last.revision !== rule.revision
+          || BigInt(last.messageId) > BigInt(options.messageId) : item.ruleRevision !== rule.revision))
+      throw new Error("stale rule");
+    const scope = options.destination === "original" ? scopeForRule(item.originalScope)
+      : options.destination === "group" ? { level: "group" as const, subject: topic![1] }
+      : { level: "workspace" as const, subject: cfg.workspaceId };
+    // A group move requires the stronger workspace permission, never a topic grant alone.
+    const authority = (s: AdaptationScope | {level:"group";subject:string}): AdaptationScope =>
+      s.level === "group" ? {level:"workspace",subject:cfg.workspaceId} : s;
+    const risk = classifyAdaptationRisk({ scope: authority(scope), statement: rule.rule, expectedBehavior: rule.expectedImprovement }).risk;
+    if (risk === "high" || rule.risk === "high") throw new Error("separate review required");
+    const registry = loadActorRegistry(cfg.actorRegistryPath);
+    const check = (target: AdaptationScope, action: "rule:manage" | "rule:approve") => {
+      const auth = authorizeAdaptationAction({ registry, actorContext: actor, workspaceId: cfg.workspaceId,
+        scope: target, action, risk: "medium", sourceType: "message" });
+      if (auth.status !== "authorized") throw new Error("operator not authorized");
+      return auth;
+    };
+    check(authority(rule.scope), "rule:manage");
+    const auth = check(authority(scope), "rule:approve");
+    check(authority(scope), "rule:manage");
+    if (scope.level !== item.originalScope.level && /^В домене\s/iu.test(rule.rule))
+      throw new Error("domain-specific wording requires review");
+    if (last?.messageId === options.messageId) {
+      if (rule.scope.level !== scope.level) throw new Error("conflicting replay");
+      return { changed: false, level: scope.level };
+    }
+    const revision = rule.revision + 1;
+    const now = new Date().toISOString();
+    const next: JsonObject = { ...rule, scope, revision, risk, scopeReply: {
+      notificationId: records[0].notificationId, messageId: options.messageId, revision } };
+    next.contentDigest = contentDigestForRule(next);
+    const preflight = preflightRuleActivation({ workspace: paths.workspace, stateRoot: options.stateRoot,
+      workspaceId: cfg.workspaceId, candidateRule: next, replacing: [rule.id], now });
+    if (preflight.reviewRequired || !preflight.resolution.rules.some(r => r.ruleId === rule.id)
+      || preflight.resolution.rules.some(r => r.ruleId !== rule.id && r.rule === rule.rule))
+      throw new Error("scope conflict or duplicate");
+    const operationId = hash(JSON.stringify([records[0].notificationId, rule.id, options.messageId, scope, revision]));
+    writeAudit(paths, { workspaceId: cfg.workspaceId, type: "rule_scope_changed", operationId,
+      artifactRef: "rules/" + rule.id + ".json", principalId: auth.principalId, grantId: auth.grantId,
+      from: rule.scope, to: scope, revision, createdAt: now });
+    atomicWriteJson(path, next);
+    const saved = readJson(path);
+    if (saved.revision !== revision || saved.contentDigest !== next.contentDigest
+      || contentDigestForRule(saved) !== next.contentDigest) throw new Error("scope readback failed");
+    return { changed: true, level: scope.level };
   });
 }

@@ -26,11 +26,21 @@ try {
     || typeof input.prompt !== "string" || !input.prompt.trim()) throw Error("INVALID_MODEL_REQUEST");
   stage = "SDK";
   const sdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/gateway-runtime")).href);
-  const configSdk = await import(pathToFileURL(require.resolve("openclaw/plugin-sdk/runtime-config-snapshot")).href);
+  let configModule;
+  try { configModule = require.resolve("openclaw/plugin-sdk/runtime-config-snapshot"); }
+  catch (error) {
+    if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
+    configModule = require.resolve("openclaw/plugin-sdk/config-runtime");
+  }
+  const configSdk = await import(pathToFileURL(configModule).href);
   stage = "CONFIG";
-  const readConfig = configSdk.captureRuntimeConfigAsyncReader();
-  await readConfig();
-  const config = configSdk.readRuntimeConfig();
+  let config;
+  if (typeof configSdk.captureRuntimeConfigAsyncReader === "function") {
+    await configSdk.captureRuntimeConfigAsyncReader()();
+    config = configSdk.readRuntimeConfig();
+  } else {
+    config = configSdk.loadConfig();
+  }
   const entries = config.agents?.entries ?? {};
   const ids = Array.isArray(entries) ? entries.map(x => x.id) : Object.keys(entries);
   const agentId = config.agents?.defaults?.systemAgent?.agentId ?? (ids.length === 1 ? ids[0] : null);
@@ -54,6 +64,6 @@ try {
   }));
 } catch {
   // Prompts, credentials and arbitrary SDK diagnostics must not reach logs.
-  process.stderr.write(`MODEL_RUN_STDIN_${stage}_FAILED\n`);
+  process.stderr.write(stage === "INPUT" ? "MODEL_RUN_STDIN_TRANSPORT_FAILED\n" : `MODEL_RUN_STDIN_${stage}_FAILED\n`);
   process.exitCode = 1;
 }

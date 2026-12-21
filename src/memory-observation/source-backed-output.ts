@@ -19,7 +19,11 @@ export function sourceBackedOutput(output: BatchShadowOutputV1, bundle: Compiled
       const proposed = assertion.text.replace(/\s+/gu, " ").trim();
       // Whole short utterances preserve negation/comparisons even if the model
       // selects the opposite requirement. Long sources require a literal span.
-      const full = unique.length === 1 && unique[0]!.length <= 700 ? unique[0]! : null;
+      const single = unique.length === 1 ? unique[0]! : null;
+      // Preserve exact excerpts. If the proposed paraphrase cannot be verified,
+      // use the intact utterance only when it fits the attribution-safe bound.
+      const full = single && (single.length <= 700 ||
+        (single.length <= 850 && !single.includes(proposed))) ? single : null;
       if (!full && !unique.some(source => source.includes(proposed))) throw new Error("source_quote_mismatch");
       assertion.text = full ?? proposed;
       assertion.reasonCodes = [...assertion.reasonCodes.filter(code => !["source_quote", "source_excerpt"].includes(code)).slice(0, 7),

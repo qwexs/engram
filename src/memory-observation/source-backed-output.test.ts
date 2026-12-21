@@ -33,3 +33,14 @@ test("a quoted claim of completion is not verification", () => {
   f.output.groups[0].assertions[0].outcomeStatus = "completed";
   expect(f.normalize().assertions[0].outcomeStatus).toBe("unknown");
 });
+
+test("repair a paraphrase only with a complete attribution-safe utterance", () => {
+  for (const n of [700, 701, 850, 851]) {
+    const source = "Не утверждаю. ".padEnd(n, "я");
+    const f = fixture(source, "Утверждаю.");
+    if (n > 850) expect(() => f.normalize()).toThrow("source_quote_mismatch");
+    else expect(f.normalize().assertions[0].text).toBe(source);
+    expect(fixture(source, "Не утверждаю.").normalize().assertions[0].text)
+      .toBe(n <= 700 ? source : "Не утверждаю.");
+  }
+});

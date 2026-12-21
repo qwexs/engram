@@ -146,7 +146,7 @@ export type BatchShadowRunResult =
   | { status: "created" | "duplicate"; path: string; result: BatchShadowResultV1 };
 
 export class BatchShadowRunnerError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly rule?: "shape" | "duplicate" | "length" | "quotation") {
     super(message);
     this.name = "BatchShadowRunnerError";
   }
@@ -574,7 +574,7 @@ export function parseBatchShadowOutput(value: unknown, bundleValue: unknown, now
         || assertion.reasonCodes.some((reason) => typeof reason !== "string" || !TOKEN_RE.test(reason))
         || new Set(assertion.reasonCodes).size !== assertion.reasonCodes.length
         || !Array.isArray(assertion.citations) || assertion.citations.length < 1 || assertion.citations.length > 16) {
-        fail("INVALID_ASSERTION", "write assertion violates the bounded contract");
+        throw new BatchShadowRunnerError("INVALID_ASSERTION", "write assertion violates the bounded contract", "shape");
       }
       const assertionKey = canonical({
         section: assertion.section,
@@ -582,7 +582,7 @@ export function parseBatchShadowOutput(value: unknown, bundleValue: unknown, now
         actorRef: assertion.actorRef,
         outcomeStatus: assertion.outcomeStatus,
       } as JsonValue);
-      if (seenAssertions.has(assertionKey)) fail("INVALID_ASSERTION", "write group contains a duplicate assertion");
+      if (seenAssertions.has(assertionKey)) throw new BatchShadowRunnerError("INVALID_ASSERTION", "write group contains a duplicate assertion", "duplicate");
       seenAssertions.add(assertionKey);
       const seenCitations = new Set<string>();
       let actorAlignedSourceTurn = false;
@@ -613,7 +613,7 @@ export function parseBatchShadowOutput(value: unknown, bundleValue: unknown, now
       if (isGroupTopicBundle(bundle)) {
         try { groupAssertionAttribution(bundle, assertion.actorRef as string, assertion.citations as any); }
         catch { fail("GROUP_ACTOR_MISMATCH", "group assertion lacks one exact trusted speaker"); }
-        if ((assertion.text as string).length > 850) fail("INVALID_ASSERTION", "group assertion exceeds attribution-safe length");
+        if ((assertion.text as string).length > 850) throw new BatchShadowRunnerError("INVALID_ASSERTION", "group assertion exceeds attribution-safe length", "length");
       }
       if (!actorAlignedSourceTurn) {
         fail("ACTOR_CITATION_MISMATCH", "assertion lacks an actor-aligned source-turn citation");
@@ -761,7 +761,7 @@ export async function runBatchShadow(options: {
   const parsedOutput = parseBatchShadowOutput(completion.output, bundle, options.now?.() ?? new Date());
   let output: BatchShadowOutputV1;
   try { output = sourceBackedOutput(parsedOutput, bundle); }
-  catch { fail("SOURCE_QUOTE_MISMATCH", "user assertion is not backed by a literal source excerpt"); }
+  catch { throw new BatchShadowRunnerError("SOURCE_QUOTE_MISMATCH", "user assertion is not backed by a literal source excerpt", "quotation"); }
   parseBatchShadowOutput(output, bundle, options.now?.() ?? new Date());
   const completedAt = (options.now?.() ?? new Date()).toISOString();
   const result: BatchShadowResultV1 = {

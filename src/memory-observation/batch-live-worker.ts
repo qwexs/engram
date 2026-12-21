@@ -155,7 +155,7 @@ export type BatchLiveFailureV1 = {
   maxAttempts: number;
   traceIds: Digest[];
   failedAt: string;
-  diagnostics?: { outputLength: number; outputDigest: Digest; framing: string };
+  diagnostics?: { outputLength: number; outputDigest: Digest; framing: string; rule?: BatchShadowRunnerError["rule"] };
 };
 
 export type BatchLiveReconciliationV1 = {
@@ -544,6 +544,8 @@ export class BatchLiveWorker {
         if(this.policyAuthorizationError) throw this.policyAuthorizationError;
         if(savedBase)throw error;
         const failedAt = this.options.now?.() ?? new Date();
+        if (diagnostics && error instanceof BatchShadowRunnerError && error.rule
+          && ["shape", "duplicate", "length", "quotation"].includes(error.rule)) diagnostics.rule = error.rule;
         const errorCode = error instanceof BatchShadowRunnerError
           ? `batch_${error.code.toLowerCase()}`
           : "batch_provider_failure";

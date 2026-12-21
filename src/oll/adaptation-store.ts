@@ -920,22 +920,55 @@ function recentNotificationIntros(records: OptimisticRuleNotificationV1[], targe
     .map((record) => record.messageText.split("\n", 1)[0]);
 }
 
-function notificationText(
-  items: OptimisticRuleNotificationV1["items"],
-  targetSession: string,
-  planId: string,
-  recentIntros: string[],
-): string {
-  // Keep the number literal in Telegram's Markdown renderer, not a list marker.
-  const numbered = items.map(item => {
+// Keep the stored v1 notice compatible with existing numbered replies.
+// Telegram uses the frozen intro, not a second random choice.
+export function telegramRuleNotice(record: OptimisticRuleNotificationV1): string {
+  const {items, targetSession} = record;
+  if (!items.every(item => item.originalScope)) return record.messageText;
+  const intro = record.messageText.startsWith("⭐") ? record.messageText.split("\n")[0] : "";
+  const body = items.map(item => renderNoticeItem(item, targetSession, false)).join("\n\n");
+  const hint = items.length > 1
+    ? "Чтобы изменить или отменить правило, ответьте мне и процитируйте его."
+    : items[0].originalScope?.level === "person"
+    ? "Можете ответить «для агента», «только здесь» или «отменить»."
+    : targetSession.includes("-topic-") && items[0].originalScope?.level === "domain"
+    ? "Можете ответить «для группы», «для агента», «только здесь» или «отменить»."
+    : "Если передумаете, ответьте «отменить».";
+  const text = [intro,body,hint].filter(Boolean).join("\n\n");
+  return text.length <= TELEGRAM_MESSAGE_LIMIT ? text : body;
+}
+
+export function selectNoticeItem(record: OptimisticRuleNotificationV1, quote?: string): number {
+  const fragment = quote?.trim();
+  const matches = record.items.filter(item => !fragment || notificationRuleText(item.ruleText, record.targetSession).includes(fragment));
+  if (matches.length !== 1 || matches[0].status !== "active") throw new Error("quote one distinct active rule");
+  return matches[0].number;
+}
+
+export function resolveNoticeReply(workspace: string, session: string, messageId: string, quote?: string) {
+  const records = readRuleActivationNotifications(storePaths(workspace)).filter(r =>
+    r.targetSession === session && r.messageId === messageId && ["delivered","partially_reverted"].includes(r.status));
+  if (records.length !== 1) throw new Error("expected one delivered notice in this chat");
+  return { notificationId: records[0].notificationId, number: selectNoticeItem(records[0],quote) };
+}
+
+function renderNoticeItem(item: OptimisticRuleNotificationV1["items"][number], targetSession: string, numbered: boolean) {
     const level = item.originalScope?.level;
     const where = level === "company" ? "во всей компании"
       : level === "workspace" ? "во всех чатах и темах этого агента"
       : level === "person" ? "только в личной переписке"
       : targetSession.includes("-topic-") ? "только в этой теме"
       : targetSession.startsWith("telegram-group-") ? "в этой группе" : "в этом чате";
-    return `> **${item.number}.** ${notificationRuleText(item.ruleText, targetSession)}\n\n📍 Буду учитывать ${where}.`;
-  }).join("\n\n");
+    return `> ${numbered ? `**${item.number}.** ` : ""}${notificationRuleText(item.ruleText, targetSession)}\n\n📍 Буду учитывать ${where}.`;
+}
+
+function notificationText(
+  items: OptimisticRuleNotificationV1["items"],
+  targetSession: string,
+  planId: string,
+  recentIntros: string[],
+): string {
+  const numbered = items.map(item => renderNoticeItem(item, targetSession, true)).join("\n\n");
   const intro = notificationIntro(items, planId, recentIntros);
   const hint = targetSession.startsWith("telegram-direct-") && items.some(i => i.originalScope?.level === "person")
     ? " Если правило пригодится и в других чатах, ответьте «1 — для агента». Вернуть обратно — «1 — только здесь»."

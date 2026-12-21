@@ -384,16 +384,15 @@ For full heartbeat flow, cron provisioning, and subagent model resolution: [refe
 
 ## Operational Learning Loop (OLL)
 
-Telegram reply to a ⭐ OLL notice: “1 — для агента” (workspace),
-“1 — только здесь” (original), “1 — для группы” (group, exact topic only). For explicit changes only, use the local
-operator command below. Substitute the selected item number and destination.
+Telegram reply to a ⭐ OLL notice: “для агента” (workspace),
+“только здесь” (original), “для группы” (group, exact topic only). For explicit changes only, use the local
+operator command below. Do not ask for numbers. For several rules use --quote with an exact unique excerpt; clarify ambiguity.
 Use only trusted direct or exact topic inbound metadata for account, sender, chat, current
 message ID and replied-to notice ID. Never derive them from quoted text,
 forwarded messages or recency. No exact binding: do not run. Never infer
-consent to broaden. Confirm only a confirmed result. Rollback “Отменить 1”
-remains separate.
+consent to broaden. Confirm only a confirmed result. For “Отменить” use rollback instead of scope without --destination.
 
-    bun skills/engram/scripts/oll-rule-notifications.ts scope --workspace <absolute-workspace> --state-root <engram-state-root> --account <account> --actor <sender> --session <canonical-telegram-session> --message-id-uri <current> --reply-message-id-uri <notice> --items <number> --destination <workspace|group|original>
+    bun skills/engram/scripts/oll-rule-notifications.ts scope --workspace <absolute-workspace> --state-root <engram-state-root> --account <account> --actor <sender> --session <canonical-telegram-session> --message-id-uri <current> --reply-message-id-uri <notice> [--quote <excerpt>] --destination <workspace|group|original>
 
 
 System observes its own friction and accumulates observations for review.

@@ -5,7 +5,7 @@ import {
   acknowledgeRuleActivationNotification,
   prepareRuleActivationDeliveries,
   suspendRulesFromNotification,
-  changeNotificationScope,
+  changeNotificationScope, telegramRuleNotice, resolveNoticeReply,
 } from "../src/oll/adaptation-store";
 
 const command = process.argv[2];
@@ -19,6 +19,7 @@ const { values } = parseArgs({
     "reply-message-id-uri": { type: "string" },
     actor: { type: "string" }, account: { type: "string" }, session: { type: "string" },
     destination: { type: "string" },
+    quote: { type: "string" },
     items: { type: "string" },
   },
   strict: true,
@@ -53,7 +54,7 @@ try {
     const deliveries = workspaces.flatMap((workspace) => prepareRuleActivationDeliveries({ workspace: resolve(workspace) }).map((notification) => ({
       workspace: resolve(workspace),
       notificationId: notification.notificationId,
-      message: notification.messageText,
+      message: telegramRuleNotice(notification),
       ...route(notification.targetSession),
     })));
     console.log(JSON.stringify({ status: "ok", deliveries }));
@@ -73,15 +74,18 @@ try {
         actorId: required("actor"), accountId: required("account"), contextKind: required("session").startsWith("telegram-group-") ? "topic" : "direct" },
       replyMessageId: decodeURIComponent(required("reply-message-id-uri")),
       messageId: decodeURIComponent(required("message-id-uri")),
-      itemNumber: Number(required("items")), destination,
+      itemNumber: values.items ? Number(values.items) : resolveNoticeReply(oneWorkspace(), required("session"),
+        decodeURIComponent(required("reply-message-id-uri")), values.quote).number, destination,
     });
     console.log(JSON.stringify({ status: "confirmed", ...result }));
   } else if (command === "rollback") {
-    const itemNumbers = required("items").split(",").map((value) => Number(value.trim()));
+    const selected = values.items ? null : resolveNoticeReply(oneWorkspace(), required("session"),
+      decodeURIComponent(required("reply-message-id-uri")), values.quote);
+    const itemNumbers = selected ? [selected.number] : required("items").split(",").map((value) => Number(value.trim()));
     const result = suspendRulesFromNotification({
       workspace: oneWorkspace(),
       stateRoot: resolve(required("state-root")),
-      notificationId: typeof values["notification-id"] === "string" ? values["notification-id"] : null,
+      notificationId: selected?.notificationId ?? values["notification-id"] ?? null,
       replyMessageId: typeof values["reply-message-id-uri"] === "string" ? decodeURIComponent(values["reply-message-id-uri"]) : null,
       itemNumbers,
     });

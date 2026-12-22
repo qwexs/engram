@@ -5,6 +5,7 @@ export type ParsedQmdReadArgs = {
   query: string;
   collections: string[];
   limit?: number;
+  focus?: string;
 };
 
 function requiredValue(args: string[], index: number, option: string): string {
@@ -17,6 +18,7 @@ function requiredValue(args: string[], index: number, option: string): string {
 
 export function parseQmdReadArgs(args: string[]): ParsedQmdReadArgs {
   const collections: string[] = [];
+  let focus: string | undefined;
   let query: string | undefined;
   let limit: number | undefined;
 
@@ -25,6 +27,11 @@ export function parseQmdReadArgs(args: string[]): ParsedQmdReadArgs {
     if (arg === "-c" || arg === "--collection") {
       collections.push(requiredValue(args, index, arg));
       index += 1;
+      continue;
+    }
+    if (arg === "--focus") {
+      if (focus !== undefined) throw usageError("--focus may be specified only once.");
+      focus = requiredValue(args, index++, arg);
       continue;
     }
     if (arg === "--limit") {
@@ -46,5 +53,5 @@ export function parseQmdReadArgs(args: string[]): ParsedQmdReadArgs {
 
   if (query === undefined) throw usageError("QMD read commands require exactly one non-empty query.");
   if (collections.length === 0) throw usageError("QMD read commands require at least one -c/--collection.");
-  return { query, collections, ...(limit === undefined ? {} : { limit }) };
+  return { query, collections, ...(focus ? { focus } : {}), ...(limit === undefined ? {} : { limit }) };
 }

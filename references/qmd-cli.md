@@ -140,3 +140,7 @@ bun scripts/install-cli.js --uninstall
 ```
 
 Production rollout and rollback: [qmd-cli-rollout.md](qmd-cli-rollout.md).
+
+### Optional focused query
+
+For broad proactive reads only: add `--focus <name>` to `qmd query`. The named collection must also be explicitly requested with `-c`. With more than eight requested collections, first search the entire authorized request lexically (32 hits), then run hybrid retrieval on the focus collection plus up to seven top source collections, sharing one timeout. Without lexical matches only the focus collection receives semantic search. This trades semantic recall outside those sources for latency. The default query is unchanged. JSON collections is the requested scope; focus.hybridCollections and the final operationRecord describe the actual hybrid scope. No inferred grants.

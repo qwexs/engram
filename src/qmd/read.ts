@@ -1,4 +1,4 @@
-import { qmdOperationError } from "../cli/errors.ts";
+import { qmdOperationError, timeoutError, usageError } from "../cli/errors.ts";
 import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
 import { qmdRunDetails, requireSuccessfulQmdRun } from "./result.ts";
@@ -12,6 +12,7 @@ export type QmdReadRequest = {
   collections: string[];
   limit?: number;
   timeoutMs?: number;
+  focus?: string;
 };
 export type QmdReadData = {
   schema: `engram.qmd.${QmdReadOperation}.v1`;
@@ -19,6 +20,7 @@ export type QmdReadData = {
   collections: string[];
   limit?: number;
   results: unknown[];
+  focus?: { hybridCollections: string[]; lexicalMs: number; lexicalHits: number };
   operationRecord: QmdOperationRecord;
 };
 export type QmdReadResult = { data: QmdReadData; stdout: string };
@@ -36,6 +38,36 @@ export async function executeQmdRead(
     capabilities: ["diagnostics", "read"],
   };
   const decision = authorizeQmdInvocation(context, invocation, caller);
+  if (request.focus !== undefined) {
+    if (request.operation !== "query" || !invocation.collections.includes(request.focus)) {
+      throw usageError("--focus requires query and an explicitly requested collection.");
+    }
+    if (invocation.collections.length > 8) {
+      // Authorize the whole request above and both narrower invocations independently.
+      const start = performance.now();
+      const lexical = await executeQmdRead(context, {
+        operation: "search", collections: invocation.collections,
+        query: request.query, timeoutMs: invocation.timeoutMs, limit: 32,
+      }, runner);
+      const lexicalMs = Math.ceil(performance.now() - start);
+      const remaining = invocation.timeoutMs - lexicalMs;
+      if (remaining <= 0) throw timeoutError("QMD focus budget exhausted.");
+      const selected = new Set([request.focus]);
+      for (const row of lexical.data.results) {
+        const name = source(row, invocation.collections);
+        if (selected.size < 8) selected.add(name);
+      }
+      const hybrid = await executeQmdRead(context, {
+        operation: "query", query: request.query, collections: [...selected],
+        limit: request.limit, timeoutMs: remaining,
+      }, { ...runner, timeoutMs: remaining });
+      for (const row of hybrid.data.results) source(row, hybrid.data.collections);
+      return { stdout: hybrid.stdout, data: {
+        ...hybrid.data, collections: invocation.collections,
+        focus: { hybridCollections: hybrid.data.collections, lexicalMs, lexicalHits: lexical.data.results.length },
+      }};
+    }
+  }
   const result = await runQmdInvocation(context, invocation, { ...runner, caller, decision });
   requireSuccessfulQmdRun(result);
   if (result.parseError || !Array.isArray(result.structuredData)) {
@@ -55,4 +87,11 @@ export async function executeQmdRead(
       operationRecord: result.operationRecord,
     },
   };
+}
+
+function source(row: unknown, allowed: string[]): string {
+  const file = (row as { file?: unknown } | null)?.file;
+  const name = typeof file === "string" && /^qmd:\/\/([^/]+)\//.exec(file)?.[1];
+  if (!name || !allowed.includes(name)) throw qmdOperationError("Unexpected QMD focus source.");
+  return name;
 }

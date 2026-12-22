@@ -276,6 +276,19 @@ bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace
 Do not run raw QMD or bypass the configured adapter/index. Cloud-backed calls
 with protected credentials use managed Gateway exec as described above.
 
+**Full query or focused query?**
+
+- Default to the full `qmd query` examples above for recall, audits and any task where missing a semantic match matters. With eight or fewer requested collections, `--focus` does not narrow the search.
+- For latency-sensitive proactive reads across more than eight collections, use `qmd query --focus <name>` once. The anchor must also appear in an explicit `-c`. Never expand the authorized scope to use this mode.
+- Both stages share one timeout. BM25 searches all requested collections; up to 32 hits select up to seven other sources for hybrid search alongside the anchor. With no lexical hits, only the anchor gets hybrid search. This can miss relevant results elsewhere. Check `data.focus.hybridCollections` for actual coverage; `data.collections` is the requested scope.
+
+Example via managed Gateway exec (replace every sample name with an explicitly authorized collection for the task):
+
+```bash
+bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace --json --timeout-ms 60000 qmd query "release planning" \
+  -c anchor -c scope1 -c scope2 -c scope3 -c scope4 -c scope5 -c scope6 -c scope7 -c scope8 --focus anchor
+```
+
 For QMD installation: [references/qmd-setup.md](references/qmd-setup.md)
 
 ## Real-Time Extraction

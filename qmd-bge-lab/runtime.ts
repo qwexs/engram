@@ -66,3 +66,11 @@ export async function inspect(ctx: QmdContext) {
     return row.file;
   } finally { db.close(); }
 }
+
+// DB-only registration: no external config sync, scanning or model requests.
+export async function registerCollections(ctx: QmdContext, additions: {name:string;path:string;mask:string}[]) {
+  const store = await createStore({dbPath:check(ctx)});
+  try {
+    for (const c of additions) await store.addCollection(c.name, {path:c.path, pattern:c.mask});
+  } finally { await store.close(); }
+}

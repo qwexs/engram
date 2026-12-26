@@ -216,3 +216,29 @@ describe("global index provisioning", () => {
     expect(existsSync(item.manifest.indexPath)).toBe(false);
   });
 });
+
+test("SDK registration bypasses legacy CLI, preserves exclusions and rolls back both files", async () => {
+  const {root, manifest} = fixture();
+  const path = manifest.indexPath;
+  mkdirSync(dirname(path));
+  const {createStore} = await import("../../qmd-bge-lab/node_modules/@tobilu/qmd/dist/index.js");
+  const store = await createStore({dbPath:path});
+  const first = manifest.registry.collections[0]!;
+  const opts = {path:first.path,pattern:first.mask,ignore:["private/**"]};
+  await store.addCollection(first.name,opts);
+  await store.close();
+  const marker = path + ".engram-sdk.json";
+  const route = {schema:"engram.qmd.sdk.v1",name:"sample-global",paused:false,path,dbPath:path,collections:{[first.name]:opts}};
+  writeFileSync(marker,JSON.stringify(route),{mode:0o600});
+  const seen: QmdInvocation[] = [];
+  const backup = join(root,"backup");
+  await applyQmdGlobalProvisioning(manifest,backup,route.name,runtime(path,seen,true));
+  expect(seen).toHaveLength(0);
+  expect(planQmdGlobalProvisioning(manifest).summary.present).toBe(2);
+  const updated = JSON.parse(readFileSync(marker,"utf8"));
+  expect(updated.collections[first.name]).toEqual(opts);
+  expect(updated.collections["sample-life"].path).toBe(manifest.registry.collections[1]!.path);
+  rollbackQmdGlobalProvisioning(join(backup,"manifest.json"),route.name,()=>path);
+  expect(collectionNames(path)).toEqual([first.name]);
+  expect(JSON.parse(readFileSync(marker,"utf8"))).toEqual(route);
+});

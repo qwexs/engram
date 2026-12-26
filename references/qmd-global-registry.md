@@ -163,3 +163,15 @@ verify that its recorded PID is dead before removing that exact lock file.
 Provisioning only registers collection metadata. It never runs `qmd update`,
 `qmd embed`, config migration, or workspace cutover. Those remain separately
 observable operator gates.
+
+### Existing named SDK indexes (QMD 2.9.0)
+
+Install the locked dependencies in qmd-bge-lab before SDK tests and rollout.
+The SDK marker next to the named database selects SDK registration; do not
+invoke the global qmd executable. Use a maintenance window without concurrent
+writers. The provisioner validates existing paths and masks against the marker,
+adds new definitions with store.addCollection and updates the marker. Existing
+ignore options are retained. The backup includes route.json; keep it with the
+SQLite snapshot for rollback. Update the coordinator registry before resuming.
+Registration does not embed documents. On SDK-only Linux installations,
+qmd.command=/usr/bin/false with commandArgs=[] blocks legacy CLI fallback.

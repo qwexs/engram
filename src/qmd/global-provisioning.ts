@@ -16,7 +16,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
 import { resolveNamedQmdIndexPath, resolveQmdContext } from "./context.ts";
-import { runQmdInvocation } from "./runner.ts";
+import { sdkRoute } from "./upstream-route.ts";
+import { assertCurrentDecision, runQmdInvocation } from "./runner.ts";
 import type { QmdGlobalMigrationManifest } from "./global-migration.ts";
 import type { QmdCallerContext, QmdContext, QmdRunResult } from "./types.ts";
 
@@ -48,6 +49,7 @@ export type QmdProvisionBackupManifest = {
   beforeSha256: string | null;
   afterSha256: string | null;
   addedCollections: string[];
+  sdk?: { before: string; after: string };
 };
 
 type RegisteredCollection = { path: string; mask: string };
@@ -167,10 +169,19 @@ export function planQmdGlobalProvisioning(manifest: QmdGlobalMigrationManifest):
 }
 
 function restoreProvisionTarget(backup: QmdProvisionBackupManifest): void {
+  const marker = backup.indexPath + ".engram-sdk.json";
+  let saved;
+  if (backup.sdk && backup.snapshot) {
+    const file = join(dirname(backup.snapshot), "route.json");
+    if (hashFile(file) !== backup.sdk.before || ![backup.sdk.before, backup.sdk.after].includes(hashFile(marker)))
+      throw new Error("SDK route changed since provisioning");
+    saved = JSON.parse(readFileSync(file, "utf8"));
+  } else if (existsSync(marker)) throw new Error("missing SDK route backup");
   for (const suffix of ["-wal", "-shm"]) rmSync(`${backup.indexPath}${suffix}`, { force: true });
   if (backup.targetExisted) {
     if (!backup.snapshot) throw new Error("existing target backup has no snapshot");
     copyFileSync(backup.snapshot, backup.indexPath);
+    if (saved) atomicWrite(marker, saved);
   } else {
     rmSync(backup.indexPath, { force: true });
   }
@@ -215,6 +226,23 @@ export async function applyQmdGlobalProvisioning(
   try {
     lock = openSync(lockPath, "wx", 0o600);
     writeFileSync(lock, `${JSON.stringify({ pid: process.pid, index: plan.index })}\n`);
+    const context = targetContext(manifest, runtime);
+    const marker = sdkRoute(context);
+    const additions = plan.actions.filter(a => a.status === "add");
+    let route: {dbPath:string; collections:Record<string,{path:string;pattern:string}>};
+    if (marker) {
+      route = JSON.parse(readFileSync(marker, "utf8"));
+      const current = plan.actions.filter(a => a.status === "present");
+      if (route.dbPath !== plan.indexPath || Object.keys(route.collections).length !== current.length ||
+          current.some(a => route.collections[a.name]?.path !== a.path || route.collections[a.name]?.pattern !== a.mask))
+        throw new Error("SDK collection manifest drift");
+      copyFileSync(marker, join(backupRoot, "route.json"));
+      for (const a of additions) {
+        if (a.name in route.collections) throw new Error("invalid SDK collection name");
+        route.collections[a.name] = {path:a.path, pattern:a.mask};
+      }
+      backup.sdk = { before: hashFile(marker), after: createHash("sha256").update(JSON.stringify(route,null,2) + "\n").digest("hex") };
+    }
     canRestore = !targetExisted;
     if (targetExisted) {
       checkpoint(plan.indexPath);
@@ -223,13 +251,12 @@ export async function applyQmdGlobalProvisioning(
       canRestore = true;
     }
     atomicWrite(join(backupRoot, "manifest.json"), backup);
-    const context = targetContext(manifest, runtime);
     const caller: QmdCallerContext = {
       kind: "provisioning",
       allowedCollections: manifest.registry.collections.map((entry) => entry.name),
       capabilities: ["provisioning"],
     };
-    for (const action of plan.actions.filter((entry) => entry.status === "add")) {
+    for (const action of additions) {
       const invocation = buildQmdInvocation(context, {
         operation: "collection-add",
         collection: action.name,
@@ -238,8 +265,15 @@ export async function applyQmdGlobalProvisioning(
         timeoutMs: 30_000,
       });
       const decision = authorizeQmdInvocation(context, invocation, caller);
+      if (marker) { assertCurrentDecision(context, invocation, caller, decision); continue; }
       const result: QmdRunResult = await runtime.run(context, invocation, { caller, decision, env: runtime.env });
       if (!result.ok) throw new Error(`collection add failed: ${action.name}: ${result.stderr || result.spawnError?.message || result.exitCode}`);
+    }
+    if (marker && additions.length) {
+      const { registerCollections } = await import("../../qmd-bge-lab/runtime.ts");
+      await registerCollections(context, additions);
+      atomicWrite(marker, route!);
+      if (!sdkRoute(context) || hashFile(marker) !== backup.sdk!.after) throw new Error("SDK route verification failed");
     }
     const verified = planQmdGlobalProvisioning(manifest);
     if (verified.summary.add !== 0) throw new Error("provisioning verification found missing collections");

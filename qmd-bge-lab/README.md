@@ -10,3 +10,18 @@ recovery, dirty generation, second-pass quiescence and scoped search.
 This is opt-in. The SDK store must be bound to the trusted index by its owner.
 No production route or scheduler is changed. A single oversized document can
 exceed the transport deadline. Do not mix independent writers on the index.
+
+## Offline routing experiment
+Run FORK_CLI=/absolute/path/to/src/cli/qmd.ts bun focus-bench.ts > results.jsonl
+then python3 focus-summary.py < results.jsonl. Reference run: fork cccf690
+(Bun CLI, fresh processes) vs upstream SDK 2.9.0 (open store). A full CLI,
+B CLI --focus scope0, C full SDK. 200 single-document collections, five exact
+and five no-overlap queries repeated at five scope sizes. Deterministic local
+embedding and rerank doubles encode the expected matches: measures routing,
+not real model accuracy. Calls count local requests; CLI caches carry over.
+CPU/RSS: CLI child CPU sum and largest child max RSS via GNU time; SDK process
+CPU and sampled RSS including fixture. Not equivalent process footprints.
+Per-size p95 is max of ten. No cloud latency or deployment startup included for SDK.
+Do not infer production latency. Keep full scope in SDK, retain legacy option
+until caller migration. Long-note test: bun long-note.ts --paced uses mock
+responses with real 30 RPM pacing, not a network timeout test.

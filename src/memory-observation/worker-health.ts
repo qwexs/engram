@@ -1,10 +1,9 @@
-import { sourceDebtSnapshot } from "./source-debt.ts";
 import { isAdmissionGapRecovered } from "./admission-gap-recovery.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { sha256 } from "./ledger.ts";
 import { ADMISSION_CHECKPOINT_SCHEMA, ADMISSION_CHECKPOINT_STAGES } from "./admission-store.ts";
-import { completionAccountingSnapshot } from "./completion-accounting.ts";
+import { workerAccountingSnapshot } from "./completion-accounting.ts";
 
 export type WorkerStateRow = { path: string; value: Record<string, any> };
 export type WorkerReadError = { path: string; error: string };
@@ -120,7 +119,7 @@ export function verifiedDoneJobId(done: WorkerStateRow, jobs: WorkerStateRow[] |
 /** Accounting only: never mutates queues or changes the process-success contract. */
 export function memoryWorkerHealth(workspace: string, now = new Date(), options: { staleAfterSeconds?: number; claimTtlSeconds?: number } = {}) {
   const snapshot = memoryWorkerSnapshot(workspace);
-  const completeness = sourceDebtSnapshot(workspace, now);
+  const {completeness, completionAccounting} = workerAccountingSnapshot(workspace, now);
   const { evaluator, daily, admission, envelopes, jobs, done, errors } = snapshot;
   const stopped = new Set(completeness.corrupt ? [] : completeness.writtenOffIds ?? []);
   const stoppedTraces = new Set<string>(), stoppedCandidates = new Set<string>();
@@ -147,7 +146,6 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
   const claimTtlSeconds = options.claimTtlSeconds ?? 300;
   const terminalOk = new Set(["semantic_contextual_asserted", "semantic_contextual_supports", "semantic_contextual_duplicate", "semantic_contextual_skip", "semantic_batch_write", "semantic_batch_skip", "semantic_batch_grouped_no_assertion", "semantic_write", "semantic_skip", "semantic_skip_noise", "semantic_skip_already_captured", "semantic_skip_incomplete", "pre_activation_not_evaluated"]);
   const dailyOk = new Set(["canonical_applied", "duplicate_receipt", "policy_superseded_before_apply"]);
-  const completionAccounting = completionAccountingSnapshot(workspace, now);
   errors.push(...completionAccounting.errors);
   // Keep deadline receipts as immutable history, but do not report active debt
   // after the same exact source was admitted, evaluated and canonically applied.

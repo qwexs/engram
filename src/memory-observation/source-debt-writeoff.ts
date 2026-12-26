@@ -2,6 +2,7 @@
  * or a claim of complete memory. Host admission/purge accounting is unchanged. */
 import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { jobCandidates } from "./writeoff-job-index.ts";
 import { randomUUID } from 'node:crypto';
 import { sha256, type Digest } from './ledger.ts';
 import { sourceDebtSnapshot as rawSnapshot, type SourceDebtRecord, type SourceDebtSnapshot as RawSnapshot } from './source-debt-capture.ts';
@@ -172,7 +173,7 @@ function automaticActivity(w: string) {
   const jobs = rows(join(batch, 'jobs'));
   const done = new Map(rows(join(batch, 'done')).map(d => [d.jobId, d]));
   const jobsById = new Map(jobs.map(j => [j.jobId, j]));
-  return { projection, checkpoints, links, envelopes, evidence, blocked, pendingCandidates, queues, jobs, jobsById, done };
+  return { projection, checkpoints, links, envelopes, evidence, blocked, pendingCandidates, queues, candidates: jobCandidates(jobs), jobsById, done };
 }
 
 function automaticEligibility(rs: SourceDebtRecord[], policy: RecoveryPolicy, state: ReturnType<typeof automaticActivity>, now: Date) {
@@ -213,7 +214,7 @@ function automaticEligibility(rs: SourceDebtRecord[], policy: RecoveryPolicy, st
   }
   for (const q of state.queues) if (traces.has(q.traceId)
     && (q.status !== 'terminal' || !(/^batch_/.test(q.reasonCode ?? '') || ['semantic_contextual_unresolved', 'semantic_batch_defer'].includes(q.reasonCode)))) return null;
-  for (const job of state.jobs) if (job.bundle?.sourceRefs?.some((ref: any) => traces.has(ref.traceId) || sources.has(ref.sourceTurnId))) {
+  for (const job of state.candidates(traces, sources)) if (job.bundle?.sourceRefs?.some((ref: any) => traces.has(ref.traceId) || sources.has(ref.sourceTurnId))) {
     const d = state.done.get(job.jobId);
     if (!d || !HASH.test(job.jobId ?? '') || d.bundleId !== job.bundle.bundleId) return null;
     if (job.jobId !== sha256({ schema: job.schema, partition: job.partition, evaluationPolicyDigest: job.evaluationPolicyDigest, bundleId: job.bundle.bundleId })
@@ -308,13 +309,20 @@ export function applySourceDebtWriteOffs(w: string, s: RawSnapshot, now = new Da
     if (receipts.length > 10_000) throw Error('WRITE_OFF_CAPACITY_EXCEEDED');
     const allRecords: SourceDebtRecord[] = receipts.length ? rows(join(root(w), 'source-debt/v1/failures')) : [];
     const state = receipts.length ? activity(w) : undefined;
+    const groups = new Map<Digest, SourceDebtRecord[]>();
+    for (const record of allRecords) {
+      const group = groups.get(record.debtId) ?? [];
+      group.push(record);
+      groups.set(record.debtId, group);
+    }
+    const known = new Set(s.debtIds), open = new Set(s.openIds);
     let automaticState: ReturnType<typeof automaticActivity> | undefined;
     for (const r of receipts as Array<Receipt | AutomaticReceipt>) {
       validReceipt(r, now);
-      if (r.workspaceId !== s.workspaceId || !s.debtIds.includes(r.debtId)
+      if (r.workspaceId !== s.workspaceId || !known.has(r.debtId)
         || !existsSync(join(directory(w), r.receiptId.slice(7) + '.json'))) throw Error('WRITE_OFF_OWNER_OR_IDENTITY_INVALID');
-      if (s.corrupt || !s.openIds.includes(r.debtId)) continue;
-      const rs = allRecords.filter(x => x.debtId === r.debtId);
+      if (s.corrupt || !open.has(r.debtId)) continue;
+      const rs = groups.get(r.debtId) ?? [];
       if (r.schema === 'engram.memory-source-debt-writeoff.v2') {
         automaticState ??= automaticActivity(w);
         const eligible = automaticEligibility(rs, r.policy, automaticState, now);

@@ -95,12 +95,22 @@ export function completionAccountingSnapshot(workspace:string,now=new Date()){
  return diagnosticSnapshot(rows, get => inspectCertificates(workspace,now,get));
 }
 
-function inspectCertificates(workspace:string,now:Date,get:(dir:string)=>Row[]){
+// One report, one clock and one debt view. An unstable snapshot invokes the
+// entire callback again, including debt validation. No writer accepts this view.
+export function workerAccountingSnapshot(workspace:string,now:Date){
+ return diagnosticSnapshot(rows, get => {
+  const completeness = sourceDebtSnapshot(workspace,now);
+  const completionAccounting = inspectCertificates(workspace,now,get,completeness);
+  return {completeness,completionAccounting};
+ });
+}
+
+function inspectCertificates(workspace:string,now:Date,get:(dir:string)=>Row[],view?:ReturnType<typeof sourceDebtSnapshot>){
 
  const effects=new Set<Digest>(),stopped=new Set<Digest>(),errors:Array<{path:string,error:string}>=[];
  if(!existsSync(certRoot(workspace)))return {effects,stopped,errors};
  try{
-  const id=owner(workspace),snapshot=sourceDebtSnapshot(workspace,now),certificates=get(certRoot(workspace));
+  const id=owner(workspace),snapshot=view ?? sourceDebtSnapshot(workspace,now),certificates=get(certRoot(workspace));
   if(readdirSync(certRoot(workspace)).filter(n=>n.endsWith('.json')).some(n=>!HASH.test(read(join(certRoot(workspace),n)).warningDigest??'')||n!==read(join(certRoot(workspace),n)).warningDigest.slice(7)+'.json'))fail('COMPLETION_CERTIFICATE_FILENAME');
   for(const c of certificates){
    const path=join(certRoot(workspace),String(c.warningDigest).slice(7)+'.json');

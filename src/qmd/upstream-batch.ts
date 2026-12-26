@@ -9,7 +9,7 @@ interface Counts {
 
 export interface UpstreamBatchStore {
   listCollections(): Promise<readonly { name: string }[]>;
-  embed(options: { collection: string; signal?: AbortSignal }): Promise<
+  embed(options: { collection: string; signal?: AbortSignal; maxDocsPerBatch?: number; maxBatchBytes?: number }): Promise<
     Counts & { failures?: readonly unknown[] }
   >;
 }
@@ -55,7 +55,7 @@ export async function embedBatch(
       current = collection;
       signal?.throwIfAborted();
       const { docsProcessed, chunksEmbedded, chunksCopied, errors, nothingToDo, failures } =
-        await store.embed({ collection, signal });
+        await store.embed({ collection, signal, maxDocsPerBatch: 4, maxBatchBytes: 12000 });
       signal?.throwIfAborted();
       if (![docsProcessed, chunksEmbedded, chunksCopied, errors].every(
         n => Number.isSafeInteger(n) && n >= 0,

@@ -46,7 +46,7 @@ function operationClass(operation: QmdInvocation["operation"]): QmdOperationClas
   return "read";
 }
 
-function assertCurrentDecision(
+export function assertCurrentDecision(
   context: QmdContext,
   invocation: QmdInvocation,
   caller: QmdCallerContext,
@@ -82,7 +82,7 @@ function sameCaller(left: QmdCallerContext, right: QmdCallerContext): boolean {
     && sameValues(left.capabilities, right.capabilities);
 }
 
-function operationRecord(
+export function operationRecord(
   context: QmdContext,
   invocation: QmdInvocation,
   startedAt: string,

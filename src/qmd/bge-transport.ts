@@ -30,13 +30,14 @@ async function parseResponse(response: Response) {
 export async function startBgeTransport(key: string, port: number, client: Client = {
   post: (url, init) => fetch(url, init),
   wait: (ms, signal) => sleep(ms, undefined, { signal }),
-}) {
+}, mode: "paced" | "bulk" = "paced") {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !key || !/^[!-~]+$/.test(key))
     throw new Error('Invalid BGE transport configuration');
 
   const token = randomBytes(32).toString('hex');
   const metrics = { requests: 0 };
   const stop = new AbortController();
+  const batchSize = mode === "bulk" ? 16 : 4;
   let next = 0;
   let queue = Promise.resolve();
   let pending = 0;
@@ -46,7 +47,7 @@ export async function startBgeTransport(key: string, port: number, client: Clien
     const remaining = Math.ceil(next - performance.now());
     if (remaining > 0) await client.wait(remaining, signal);
     signal.throwIfAborted();
-    next = performance.now() + 2000;
+    next = mode === "paced" ? performance.now() + 2000 : 0;
     metrics.requests++;
     const response = await client.post(endpoint, {
       method: 'POST', redirect: 'error', signal,
@@ -56,6 +57,11 @@ export async function startBgeTransport(key: string, port: number, client: Clien
     if (response.status !== 200) {
       await response.body?.cancel();
       if (response.status === 429 && input.length > 1) {
+        const retry = response.headers.get('retry-after');
+        const delay = retry === null ? 1000 : /^\d+$/.test(retry)
+          ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+        if (delay > 25000) throw new Error('Rate limited');
+        next = Math.max(next, performance.now() + (Number.isFinite(delay) ? delay : 1000));
         const mid = Math.ceil(input.length / 2);
         return [...await send(input.slice(0, mid), signal), ...await send(input.slice(mid), signal)];
       }
@@ -100,8 +106,8 @@ export async function startBgeTransport(key: string, port: number, client: Clien
           return failed(400);
         const job = queue.then(async () => {
           const vectors: number[][] = [];
-          for (let i = 0; i < input.length; i += 4)
-            vectors.push(...await send(input.slice(i, i + 4), signal));
+          for (let i = 0; i < input.length; i += batchSize)
+            vectors.push(...await send(input.slice(i, i + batchSize), signal));
           signal.throwIfAborted();
           return vectors;
         });

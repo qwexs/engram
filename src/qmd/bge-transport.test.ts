@@ -84,3 +84,28 @@ test('rejects wrong counts, wrong dimensions, duplicate indices and terminal 429
     expect((await call(['2'])).status).toBe(200);
   });
 });
+
+test('bulk mode packs 16 inputs, waits only on provider throttling', async () => {
+  const temp = Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});
+  const port = temp.port!;
+  await temp.stop(true);
+  const sizes:number[] = [], delays:number[] = [];
+  const t = await startBgeTransport('synthetic', port, {
+    async post(_,init) {
+      const { input } = JSON.parse(String(init.body));
+      sizes.push(input.length);
+      return sizes.length === 2 ? new Response(null,{status:429,headers:{'retry-after':'3'}})
+        : Response.json(response(input));
+    },
+    async wait(ms) { delays.push(ms); }
+  }, 'bulk');
+  try {
+    const input = Array.from({length:34},(_,i)=>String(i+1));
+    const r = await fetch(t.baseUrl+'/embeddings',{method:'POST',headers:{Authorization:'Bearer '+t.token},
+      body:JSON.stringify({model,input})});
+    expect((await r.json()).data.map((v:any)=>v.embedding[0])).toEqual(input.map(Number));
+    expect(sizes).toEqual([16,16,8,8,2]);
+    expect(delays.length).toBe(1);
+    expect(delays[0]).toBeGreaterThan(2900);
+  } finally { t.close(); }
+});

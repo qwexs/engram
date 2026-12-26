@@ -50,12 +50,46 @@ try{
   assert.equal(result.errors,0)
   if(i===2)assert(result.nothingToDo&&!result.chunksCopied)
  }
+ if(process.argv.includes("--analyze"))store.internal.db.exec("ANALYZE")
  await store.close()
  const before=transport.metrics.requests
  store=await createStore(opts)
  assert((await store.embed(batch)).nothingToDo)
  assert.equal(transport.metrics.requests,before)
  console.log('reopened',statSync(opts.dbPath).size)
+ if(process.argv.includes('--profile')){
+  assert(!live)
+  const db=store.internal.db
+  const prepare=db.prepare.bind(db)
+  const stats:Record<string,number[]>={}
+  Object.assign(db,{prepare:(sql:string)=>{
+   const stmt=prepare(sql)
+   const kind=sql.includes('embedding MATCH')?'knn':sql.includes('json_each')?'resolve':''
+   if(kind){
+    const all=stmt.all.bind(stmt)
+    Object.assign(stmt,{all:(...args:any[])=>{
+     const t=performance.now(),r=all(...args)
+     const a=stats[kind]??=[0,0]
+     a[0]++;a[1]+=performance.now()-t
+     return r
+    }})
+   }
+   return stmt
+  }})
+  let expected
+  for(const sql of ['SELECT 1','ANALYZE','PRAGMA cache_size=-131072','PRAGMA mmap_size=1073741824']){
+   db.exec(sql)
+   for(let i=0;i<2;i++){
+    for(const k in stats)delete stats[k]
+    const t=performance.now()
+    const rows=await store.searchVector('test',{collection:names,limit:10})
+    const files=rows.map(r=>r.filepath)
+    expected??=files
+    assert.deepEqual(files,expected)
+    console.log(sql,i,performance.now()-t,JSON.stringify(stats))
+   }
+  }
+ }
  const key=live?process.env.JINA_API_KEY!:'fixture'
  const rerank=live?undefined:async(_:string,init:RequestInit)=>Response.json({results:JSON.parse(String(init.body)).documents.map((_:string,index:number)=>({index,relevance_score:.5}))})
  const reopened=store; const times:number[]=[]

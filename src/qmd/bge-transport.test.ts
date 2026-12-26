@@ -49,12 +49,27 @@ test('serializes, splits 429 and restores output order under known alias', async
   });
 });
 
-test('rejects unknown model, wrong dimensions, duplicate indices and terminal 429; queue recovers', async () => {
+test('normalizes unknown and absent model labels without retries', async () => {
+  let calls = 0;
+  await fixture(input => Response.json({ ...response(input), model: ++calls === 1 ? 'other' : undefined }),
+    async call => {
+      for (const value of ['1', '2']) {
+        const result = await call([value]);
+        expect(result.status).toBe(200);
+        const body = await result.json();
+        expect(body.model).toBe(model);
+        expect(body.data[0].embedding[0]).toBe(Number(value));
+      }
+      expect(calls).toBe(2);
+    });
+});
+
+test('rejects wrong counts, wrong dimensions, duplicate indices and terminal 429; queue recovers', async () => {
   let n = 0;
   await fixture(input => {
     const body = response(input);
     switch (++n) {
-      case 1: body.model = 'other'; break;
+      case 1: body.data.pop(); break;
       case 2: body.data[0].embedding.pop(); break;
       case 3: body.data[0].index = 0; break;
       case 4: return new Response('private failure', { status: 429 });

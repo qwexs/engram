@@ -62,8 +62,13 @@ export async function startBgeTransport(key: string, port: number, client: Clien
       throw new Error('Upstream rejection');
     }
     const body = await parseResponse(response);
-    if (![model, 'parasail-bge-m3'].includes(body?.model) ||
-        !Array.isArray(body.data) || body.data.length !== input.length)
+    // OpenRouter can return provider-specific labels. QMD gets the fixed request model.
+    if (![model, 'parasail-bge-m3'].includes(body?.model)) {
+      const label = typeof body?.model === 'string' && /^[a-zA-Z0-9._:/-]{1,128}$/.test(body.model)
+        ? body.model : '<missing-or-invalid>';
+      console.warn('[bge] unexpected OpenRouter model label:', label);
+    }
+    if (!Array.isArray(body?.data) || body.data.length !== input.length)
       throw new Error('Invalid BGE response');
     const ordered = body.data.sort((a: any, b: any) => a.index - b.index);
     return ordered.map(({ index, embedding }: any, i: number) => {

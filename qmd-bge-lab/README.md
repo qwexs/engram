@@ -13,9 +13,9 @@ exceed the transport deadline. Do not mix independent writers on the index.
 
 ## Offline routing experiment
 Run FORK_CLI=/absolute/path/to/src/cli/qmd.ts bun focus-bench.ts > results.jsonl
-then python3 focus-summary.py < results.jsonl. Reference run: fork cccf690
+for current A/C modes. For the historical three-mode run use commit ea00f5c and python3 focus-summary.py < focus-results.jsonl. Reference run: fork cccf690
 (Bun CLI, fresh processes) vs upstream SDK 2.9.0 (open store). A full CLI,
-B CLI --focus scope0, C full SDK. 200 single-document collections, five exact
+B legacy lexical preselection, C full SDK. 200 single-document collections, five exact
 and five no-overlap queries repeated at five scope sizes. Deterministic local
 embedding and rerank doubles encode the expected matches: measures routing,
 not real model accuracy. Calls count local requests; CLI caches carry over.

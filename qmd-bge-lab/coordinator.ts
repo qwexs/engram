@@ -79,7 +79,7 @@ try {
   const query={operation:'query' as const,query:'спутник Земли',collections:['alpha']}
   await assert.rejects(executeQmdRead(context,{...query,collections:['outside']},reader))
   await assert.rejects(executeQmdRead(context,query,{...reader,caller}))
-  await assert.rejects(executeQmdRead(context,{...query,focus:'alpha'},reader))
+  await assert.rejects(executeQmdRead(context,{...query,collections:[]},reader))
   for(const bad of [{key:'wrong'},{path:root+'/wrong.sqlite'}]){
     await assert.rejects(executeQmdRead({...context,physicalIndex:{...context.physicalIndex,...bad}},query,reader))
   }

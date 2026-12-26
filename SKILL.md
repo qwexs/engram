@@ -276,8 +276,7 @@ bun /absolute/workspace/skills/engram/bin/engram --workspace /absolute/workspace
 Do not run raw QMD or bypass the configured adapter/index. Cloud-backed calls
 with protected credentials use managed Gateway exec as described above.
 
-Use full query with explicit authorized collections. Do not pass `--focus`:
-the upstream SDK does not narrow semantic scope using lexical matches.
+Use full query with explicit authorized collections. Semantic search covers the entire requested scope.
 
 For QMD installation: [references/qmd-setup.md](references/qmd-setup.md)
 

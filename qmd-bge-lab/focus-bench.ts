@@ -49,16 +49,16 @@ try{
  const context={workspace:root,workspaceSource:'explicit',topology:'shared',selector:{kind:'named',name:'bench'},physicalIndex:{path:db,key:'bench',exists:true},warnings:[],policy:{ownedCollections:scope,readableCollections:scope},command:{executable:'/usr/bin/time',prefixArgs}} as const
  for(let k=0;k<(debug?2:10);k++){
  const query=pairs[k>>1][k%2]
- for(const mode of k%2?['B','C','A']:['A','C','B']){
+ for(const mode of k%2?['C','A']:['A','C']){
  calls=0;writeFileSync(root+'/stats','')
  const cpu=process.cpuUsage(),start=performance.now()
  let files:string[]
  if(mode==='C'){
  files=(await hybridSearch(store,query,scope,scope,'fake',async(_,init)=>{const b=JSON.parse(String(init.body));return rerank(query,b.documents)})).map(x=>x.filepath)
  }else{
- const result=await executeQmdRead({...context,warnings:[],command:{executable:'/usr/bin/time',prefixArgs}},{operation:'query',collections:scope,query,limit:10,focus:mode==='B'?scope[0]:undefined},{env})
+ const result=await executeQmdRead({...context,warnings:[],command:{executable:'/usr/bin/time',prefixArgs}},{operation:'query',collections:scope,query,limit:10},{env})
  files=result.data.results.map((r:any)=>r.file.replace('?index=bench',''))
- if(debug)console.error(files,result.data.focus)
+ if(debug)console.error(files)
  }
  const ms=Math.round(performance.now()-start),used=process.cpuUsage(cpu)
  const stats=readFileSync(root+'/stats','utf8').trim().split('\n').map(l=>l.split(' ').map(Number))

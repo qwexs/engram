@@ -242,3 +242,30 @@ test("SDK registration bypasses legacy CLI, preserves exclusions and rolls back 
   expect(collectionNames(path)).toEqual([first.name]);
   expect(JSON.parse(readFileSync(marker,"utf8"))).toEqual(route);
 });
+
+test("maintenance lease fences registration and rollback before any backup writes", async () => {
+  const {createHash} = await import("node:crypto");
+  const {holdQmdIndexLease} = await import("./maintenance.ts");
+  const {resolveQmdMaintenanceStateRoot} = await import("./maintenance-integration.ts");
+  const {root,manifest} = fixture();
+  const path = manifest.indexPath;
+  const key = createHash("sha256").update(path).digest("hex");
+  const name = manifest.registry.index.name;
+  const backup = join(root,"backup");
+  const apply = () => applyQmdGlobalProvisioning(manifest, backup, name, runtime(path,[]));
+  const undo = () => rollbackQmdGlobalProvisioning(join(backup,"manifest.json"),name,()=>path);
+  const hold = () => holdQmdIndexLease(resolveQmdMaintenanceStateRoot(),key);
+  let release = hold();
+  try {
+    await expect(apply()).rejects.toThrow("index busy");
+    expect(existsSync(backup)).toBe(false);
+  } finally { release(); }
+  await apply();
+  release = hold();
+  try {
+    expect(undo).toThrow("index busy");
+    expect(collectionNames(path)).toHaveLength(2);
+  } finally { release(); }
+  undo();
+  expect(existsSync(path)).toBe(false);
+});

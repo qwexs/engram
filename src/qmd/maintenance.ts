@@ -630,3 +630,17 @@ export async function runQmdMaintenance(options: RunQmdMaintenanceOptions): Prom
     releaseMaintenanceLease(paths, lease);
   }
 }
+
+// Provisioning and rollback must exclude the same physical-index coordinator.
+// A synchronous rollback cannot await an async lock helper.
+export function holdQmdIndexLease(stateRoot: string, indexKey: string): () => void {
+  const paths = qmdMaintenancePaths(stateRoot, indexKey);
+  const ttlMs = 1_200_000;
+  const lease = acquireMaintenanceLease(paths, indexKey, ttlMs);
+  if (!lease) throw contextError("QMD index busy: maintenance lease held");
+  const renewal = setInterval(() => renewMaintenanceLease(paths, lease, ttlMs), ttlMs / 3);
+  return () => {
+    clearInterval(renewal);
+    releaseMaintenanceLease(paths, lease);
+  };
+}

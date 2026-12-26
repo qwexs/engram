@@ -16,6 +16,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
 import { resolveNamedQmdIndexPath, resolveQmdContext } from "./context.ts";
+import { holdQmdIndexLease } from "./maintenance.ts";
+import { resolveQmdMaintenanceStateRoot } from "./maintenance-integration.ts";
 import { sdkRoute } from "./upstream-route.ts";
 import { assertCurrentDecision, runQmdInvocation } from "./runner.ts";
 import type { QmdGlobalMigrationManifest } from "./global-migration.ts";
@@ -193,6 +195,28 @@ export async function applyQmdGlobalProvisioning(
   confirmedIndex: string,
   runtime: QmdProvisionRuntime = defaultRuntime,
 ): Promise<QmdProvisionBackupManifest> {
+  const path = resolveNamedTarget(manifest.indexPath, confirmedIndex, runtime.resolveNamedIndexPath);
+  const release = lockTarget(path);
+  try {
+    return await applyLocked(manifest, backupDirectory, confirmedIndex, runtime);
+  } finally { release(); }
+}
+
+function resolveNamedTarget(target: string, name: string, resolvePath: typeof resolveNamedQmdIndexPath) {
+  const path = resolve(target);
+  if (resolve(resolvePath(name)) !== path) {
+    throw new Error("named index resolves to a different physical SQLite than the provisioning manifest");
+  }
+  return path;
+}
+
+function lockTarget(path: string) {
+  return holdQmdIndexLease(resolveQmdMaintenanceStateRoot(), createHash("sha256").update(path).digest("hex"));
+}
+
+async function applyLocked(
+  manifest: QmdGlobalMigrationManifest, backupDirectory: string, confirmedIndex: string, runtime: QmdProvisionRuntime,
+): Promise<QmdProvisionBackupManifest> {
   const plan = planQmdGlobalProvisioning(manifest);
   if (confirmedIndex !== plan.index) throw new Error("confirmed index does not match provisioning plan");
   const resolvedNamedPath = runtime.resolveNamedIndexPath(plan.index);
@@ -309,9 +333,11 @@ export function rollbackQmdGlobalProvisioning(
     throw new Error("backup target does not match the confirmed named index");
   }
   const lockPath = `${backup.indexPath}.engram-provision.lock`;
-  const lock = openSync(lockPath, "wx", 0o600);
-  writeFileSync(lock, `${JSON.stringify({ pid: process.pid, index: confirmedIndex, rollback: true })}\n`);
+  const release = lockTarget(resolve(backup.indexPath));
+  let lock: number | undefined;
   try {
+    lock = openSync(lockPath, "wx", 0o600);
+    writeFileSync(lock, `${JSON.stringify({ pid: process.pid, index: confirmedIndex, rollback: true })}\n`);
     if (!isAbsolute(backup.indexPath)) throw new Error("provisioning target path must be absolute");
     if (backup.status === "prepared") {
       if (!recoverIncomplete) throw new Error("incomplete provisioning requires explicit recovery mode");
@@ -331,7 +357,11 @@ export function rollbackQmdGlobalProvisioning(
     restoreProvisionTarget(backup);
     return backup;
   } finally {
-    closeSync(lock);
-    if (existsSync(lockPath)) unlinkSync(lockPath);
+    try {
+      if (lock !== undefined) {
+        closeSync(lock);
+        if (existsSync(lockPath)) unlinkSync(lockPath);
+      }
+    } finally { release(); }
   }
 }

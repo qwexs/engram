@@ -1,6 +1,7 @@
 /** Operator-only, additive completion accounting. Never a semantic writer,
  * recovery stop, queue mutation or permission to reconstruct missing evidence. */
 import {closeSync,existsSync,fsyncSync,linkSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {diagnosticSnapshot} from "./diagnostic-snapshot.ts";
 import {dirname,join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {sha256,deriveTraceId,type Digest,type ObservationScope} from './ledger.ts';
@@ -20,11 +21,11 @@ function read(p:string):Row{
  if(realpathSync(p)!==resolve(p)||!lstatSync(p).isFile()||lstatSync(p).size>1024*1024)fail('COMPLETION_UNSAFE_ARTIFACT');
  const x=JSON.parse(readFileSync(p,'utf8'));if(!x||typeof x!=='object'||Array.isArray(x))fail('COMPLETION_INVALID_ARTIFACT');return x;
 }
-function rows(p:string):Row[]{
+function rows(p:string,watch?:(file:string,bytes:number)=>void):Row[]{
  if(!existsSync(p))return [];
  if(realpathSync(p)!==resolve(p)||!lstatSync(p).isDirectory())fail('COMPLETION_UNSAFE_ARTIFACT');
  const names=readdirSync(p).filter(n=>n.endsWith('.json')).sort();if(names.length>10000)fail('COMPLETION_CAPACITY');
- if(names.reduce((n,file)=>n+lstatSync(join(p,file)).size,0)>64*1024*1024)fail('COMPLETION_CAPACITY');
+ if(names.reduce((n,file)=>{const f=join(p,file),size=lstatSync(f).size;watch?.(f,size);return n+size;},0)>64*1024*1024)fail('COMPLETION_CAPACITY');
  return names.map(n=>read(join(p,n)));
 }
 function owner(w:string){if(!w.startsWith('/')||realpathSync(w)!==w)fail('COMPLETION_UNSAFE_WORKSPACE');const id=read(join(w,'engram.json')).workspace?.id;if(!/^[a-zA-Z0-9_-]+$/.test(id??''))fail('COMPLETION_INVALID_OWNER');return id as string;}
@@ -38,15 +39,15 @@ function warning(w:string,file:string,expected?:Digest){
  if(expected&&hash(x)!==expected)fail('COMPLETION_WARNING_CHANGED');
  return {value:x,request:r,digest:hash(x),traceId:deriveTraceId(r.agentId,r.sessionKey,r.sourceTurnId)};
 }
-function active(w:string,traceId:string){
- if(rows(join(op(w),'v1/queues/evaluator')).some(q=>q.traceId===traceId&&q.status!=='terminal')
-  ||rows(join(op(w),'v1/consumers/daily-note/queue')).some(q=>q.traceId===traceId&&q.status!=='terminal'))return true;
+function active(w:string,traceId:string,get=rows){
+ if(get(join(op(w),'v1/queues/evaluator')).some(q=>q.traceId===traceId&&q.status!=='terminal')
+  ||get(join(op(w),'v1/consumers/daily-note/queue')).some(q=>q.traceId===traceId&&q.status!=='terminal'))return true;
  const base=join(op(w),'batch-live-store/memory-batch-live/v1');
- return rows(join(base,'jobs')).some(j=>j.bundle?.sourceRefs?.some((s:Row)=>s.traceId===traceId)&&!existsSync(join(base,'done',j.jobId.slice(7)+'.json')));
+ return get(join(base,'jobs')).some(j=>j.bundle?.sourceRefs?.some((s:Row)=>s.traceId===traceId)&&!existsSync(join(base,'done',j.jobId.slice(7)+'.json')));
 }
-function matchingStop(w:string,r:Row,traceId:string,now:Date,snapshot=sourceDebtSnapshot(w,now)){
+function matchingStop(w:string,r:Row,traceId:string,now:Date,snapshot=sourceDebtSnapshot(w,now),get=rows){
  if(snapshot.corrupt)fail('COMPLETION_DEBT_CORRUPT');
- const failures=rows(join(op(w),'source-debt/v1/failures'));
+ const failures=get(join(op(w),'source-debt/v1/failures'));
  const candidates=failures.filter(f=>snapshot.writtenOffIds?.includes(f.debtId)&&f.scope?.workspaceId===r.agentId&&f.scope?.runtimeSessionKey===r.sessionKey
   &&(f.traceId===traceId||f.sourceTurnId===r.sourceTurnId||f.candidateId===r.candidateId)
   &&(!f.traceId||f.traceId===traceId)&&(!f.sourceTurnId||f.sourceTurnId===r.sourceTurnId));
@@ -56,7 +57,7 @@ function matchingStop(w:string,r:Row,traceId:string,now:Date,snapshot=sourceDebt
   // A candidate-only origin needs the exact candidate/source checkpoint join.
   if(!f.traceId&&!f.sourceTurnId){const p=join(op(w),'v1/pre-admission/checkpoints',r.candidateId.slice(7)+'.json');if(!existsSync(p))continue;const c=read(p);if(c.candidateId!==r.candidateId||c.sourceTurnId!==r.sourceTurnId||c.scope?.runtimeSessionKey!==r.sessionKey)continue;}
   const ids=origins.map(x=>x.recordId).sort();
-  const receipts=rows(join(op(w),'source-debt-writeoffs/v1')).filter(x=>x.debtId===f.debtId&&hash(x.recordIds)===hash(ids));
+  const receipts=get(join(op(w),'source-debt-writeoffs/v1')).filter(x=>x.debtId===f.debtId&&hash(x.recordIds)===hash(ids));
   if(receipts.length)return {kind:'recovery_stopped',debtId:f.debtId,recordIds:ids,writeOffReceipts:receipts.map(x=>({receiptId:x.receiptId,digest:hash(x)})).sort((a,b)=>a.receiptId.localeCompare(b.receiptId))};
  }
  return null;
@@ -91,24 +92,29 @@ function immutable(p:string,value:Row){
 /** Reads only. Sealed effects survive ordinary envelope TTL; reactivated work,
  * changed live envelope bytes or an invalidated cessation make the link inactive. */
 export function completionAccountingSnapshot(workspace:string,now=new Date()){
+ return diagnosticSnapshot(rows, get => inspectCertificates(workspace,now,get));
+}
+
+function inspectCertificates(workspace:string,now:Date,get:(dir:string)=>Row[]){
+
  const effects=new Set<Digest>(),stopped=new Set<Digest>(),errors:Array<{path:string,error:string}>=[];
  if(!existsSync(certRoot(workspace)))return {effects,stopped,errors};
  try{
-  const id=owner(workspace),snapshot=sourceDebtSnapshot(workspace,now),certificates=rows(certRoot(workspace));
+  const id=owner(workspace),snapshot=sourceDebtSnapshot(workspace,now),certificates=get(certRoot(workspace));
   if(readdirSync(certRoot(workspace)).filter(n=>n.endsWith('.json')).some(n=>!HASH.test(read(join(certRoot(workspace),n)).warningDigest??'')||n!==read(join(certRoot(workspace),n)).warningDigest.slice(7)+'.json'))fail('COMPLETION_CERTIFICATE_FILENAME');
   for(const c of certificates){
    const path=join(certRoot(workspace),String(c.warningDigest).slice(7)+'.json');
    try{
     const {certificateId,...body}=c;
     if(c.schema!==schema||certificateId!==hash(body)||c.workspaceId!==id||!HASH.test(c.warningDigest??'')||!existsSync(path)||hash(read(path))!==hash(c))fail('COMPLETION_CERTIFICATE_INVALID');
-    const mirrors=rows(join(op(workspace),'v1/completion-mirrors')).filter(x=>x.schema==='engram.completion-unresolved.v1'&&hash(x)===c.warningDigest);
+    const mirrors=get(join(op(workspace),'v1/completion-mirrors')).filter(x=>x.schema==='engram.completion-unresolved.v1'&&hash(x)===c.warningDigest);
     if(mirrors.length!==1)continue; // Old receipt changed/retired: never hide a new warning.
     const raw=mirrors[0]!,r=raw.request,traceId=deriveTraceId(r.agentId,r.sessionKey,r.sourceTurnId);
     warning(workspace,join(op(workspace),'v1/completion-mirrors','unresolved-'+hash(r).slice(7)+'.json'),c.warningDigest);
     if(!validCertificate(c,r,traceId,c.warningDigest,now))fail('COMPLETION_CERTIFICATE_INVALID');
-    if(active(workspace,traceId))continue;
+    if(active(workspace,traceId,get))continue;
     if(c.disposition==='recovery_stopped'){
-     const proof=matchingStop(workspace,r,traceId,now,snapshot);if(proof&&hash(proof)===hash(c.proof))stopped.add(c.warningDigest);
+     const proof=matchingStop(workspace,r,traceId,now,snapshot,get);if(proof&&hash(proof)===hash(c.proof))stopped.add(c.warningDigest);
     }else{
      const p=join(op(workspace),'v1/envelopes',traceId.slice(7)+'.json');if(existsSync(p)&&hash(read(p))!==c.proof.effect.envelopeDigest)continue;
      effects.add(c.warningDigest);

@@ -65,9 +65,9 @@ function recoveredBatchJob(job: WorkerStateRow): boolean {
 /** A filename in done/ is not completion evidence by itself. Verify the
  * schema-bound identity against the immutable job before excluding it from
  * batch backlog. */
-export function verifiedDoneJobId(done: WorkerStateRow, jobs: WorkerStateRow[], errors: WorkerReadError[]): string | null {
+export function verifiedDoneJobId(done: WorkerStateRow, jobs: WorkerStateRow[] | ReadonlyMap<string,WorkerStateRow>, errors: WorkerReadError[]): string | null {
   const value = done.value;
-  const job = jobs.find(row => row.value.jobId === value.jobId)?.value;
+  const job = (Array.isArray(jobs) ? jobs.find(row => row.value.jobId === value.jobId) : jobs.get(value.jobId))?.value;
   if (!job || !/^sha256:[a-f0-9]{64}$/.test(value.jobId) || value.bundleId !== job.bundle?.bundleId) {
     errors.push({ path: done.path, error: "invalid_done_record" });
     return null;
@@ -166,7 +166,8 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
   });
   const historicalCompletionUnresolved = unresolvedCompletionRows.length;
   const accountedCompletionUnresolved = accountedCompletionRows.length;
-  const stoppedCompletionUnresolved = unresolvedCompletionRows.filter(row => !accountedCompletionRows.includes(row)
+  const accountedCompletionRowsSet = new Set(accountedCompletionRows);
+  const stoppedCompletionUnresolved = unresolvedCompletionRows.filter(row => !accountedCompletionRowsSet.has(row)
     && (stoppedCandidates.has(row.value.request?.candidateId) || completionAccounting.stopped.has(sha256(row.value)))).length;
   const completionUnresolved = historicalCompletionUnresolved - accountedCompletionUnresolved - stoppedCompletionUnresolved;
   for (const [rows, statuses] of [[evaluator, ["queued", "claimed", "terminal"]], [daily, ["queued", "claimed", "qmd_pending", "terminal"]]] as const) {
@@ -180,10 +181,14 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
   const pending = evaluator.filter(row => row.value.status !== "terminal");
   const dailyPending = daily.filter(row => row.value.status !== "terminal");
   const admissionPending = admission.filter(row => !["terminal_gap", "ledger_admitted"].includes(row.value.stage));
-  const doneIds = new Set(done.map(row => verifiedDoneJobId(row, jobs, errors)).filter((value): value is string => value !== null));
+  // Match Array.find semantics even for duplicate job ids.
+  const byJobId = new Map<string, WorkerStateRow>();
+  for (const row of jobs) if (!byJobId.has(row.value.jobId)) byJobId.set(row.value.jobId, row);
+  const doneIds = new Set(done.map(row => verifiedDoneJobId(row, byJobId, errors)).filter((value): value is string => value !== null));
   const unfinishedJobs = jobs.filter(row => !row.value.jobId || !doneIds.has(row.value.jobId));
   const recoveredJobs = unfinishedJobs.filter(recoveredBatchJob);
-  const batchPending = unfinishedJobs.filter(row => !recoveredJobs.includes(row));
+  const recoveredJobsSet = new Set(recoveredJobs);
+  const batchPending = unfinishedJobs.filter(row => !recoveredJobsSet.has(row));
   const historicalFailures = evaluator.filter(row => row.value.status === "terminal" && !terminalOk.has(row.value.reasonCode));
   const failures = historicalFailures.filter(row => !stoppedTraces.has(row.value.traceId));
   const dailyFailures = daily.filter(row => row.value.status === "terminal" && !dailyOk.has(row.value.reasonCode));
@@ -204,9 +209,11 @@ export function memoryWorkerHealth(workspace: string, now = new Date(), options:
   // Native command sessions never promise a conversational completion pair
   // (captureMessageReceived ignores them). Preserve, but classify, old gaps.
   const nativeCommandGaps = historicalGaps.filter(row => /^agent:[^:]+:telegram:slash:[^:]+$/.test(row.value.scope?.runtimeSessionKey ?? ""));
-  const conversationalGaps = historicalGaps.filter(row => !nativeCommandGaps.includes(row));
+  const nativeCommandGapsSet = new Set(nativeCommandGaps);
+  const conversationalGaps = historicalGaps.filter(row => !nativeCommandGapsSet.has(row));
   const recovered = conversationalGaps.filter(row => isAdmissionGapRecovered(workspace, row.value as any));
-  const gaps = conversationalGaps.filter(row => !recovered.includes(row) && !stoppedCandidates.has(row.value.candidateId));
+  const recoveredSet = new Set(recovered);
+  const gaps = conversationalGaps.filter(row => !recoveredSet.has(row) && !stoppedCandidates.has(row.value.candidateId));
   const age = (row: WorkerStateRow) => {
     const created = Date.parse(row.value.createdAt);
     if (!Number.isFinite(created)) { errors.push({ path: row.path, error: "invalid_pending_timestamp" }); return 0; }

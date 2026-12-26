@@ -44,6 +44,8 @@ activation bytes even with `--force`. Template improvements affect new files;
 existing project rules require a separately authorized reviewed migration.
 
 ## Prerequisites
+
+> For shared indexes see [SDK deployment](qmd-setup.md). Installing the package does not create an index. Do not run full init or duplicate cron on an existing fleet.
 - OpenClaw installed and running
 - QMD installed (`bun skills/engram/scripts/install-qmd.js`)
 - Engram init run:

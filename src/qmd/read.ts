@@ -47,7 +47,7 @@ export async function executeQmdRead(
   const decision = authorizeQmdInvocation(context, invocation, caller);
   if (sdkRoute(context) && !runner.sdk) {
     assertCurrentDecision(context, invocation, caller, decision);
-    const host = await (await import("../../qmd-bge-lab/runtime.ts")).reader(context);
+    const host = await (await import("../../qmd-sdk/runtime.ts")).reader(context);
     try { return await executeQmdRead(context, request, { ...runner, sdk: host.sdk }); }
     finally { await host.close(); }
   }

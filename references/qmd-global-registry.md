@@ -166,7 +166,9 @@ observable operator gates.
 
 ### Existing named SDK indexes (QMD 2.9.0)
 
-Install the locked dependencies in qmd-bge-lab before SDK tests and rollout.
+Install the locked dependencies in qmd-sdk before SDK tests and rollout.
+Provisioning and rollback acquire the coordinator lease under the same state root.
+On contention retry later. The provisioning file lock also protects against legacy writers.
 The SDK marker next to the named database selects SDK registration; do not
 invoke the global qmd executable. Use a maintenance window without concurrent
 writers. The provisioner validates existing paths and masks against the marker,

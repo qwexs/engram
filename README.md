@@ -189,6 +189,8 @@ Memory-derived rule materialization is a separate gated surface; ordinary Memory
 
 ## Quick start
 
+> For shared indexes see [SDK deployment](references/qmd-setup.md). Installing the package does not create an index. Do not run full init or duplicate cron on an existing fleet.
+
 Requirements:
 
 - [OpenClaw](https://github.com/openclaw/openclaw);

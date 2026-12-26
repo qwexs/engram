@@ -294,7 +294,7 @@ async function applyLocked(
       if (!result.ok) throw new Error(`collection add failed: ${action.name}: ${result.stderr || result.spawnError?.message || result.exitCode}`);
     }
     if (marker && additions.length) {
-      const { registerCollections } = await import("../../qmd-bge-lab/runtime.ts");
+      const { registerCollections } = await import("../../qmd-sdk/runtime.ts");
       await registerCollections(context, additions);
       atomicWrite(marker, route!);
       if (!sdkRoute(context) || hashFile(marker) !== backup.sdk!.after) throw new Error("SDK route verification failed");

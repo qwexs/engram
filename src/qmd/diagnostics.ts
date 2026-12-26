@@ -106,7 +106,7 @@ export async function inspectQmdCapabilities(
   if (sdkRoute(context)) {
     assertCurrentDecision(context, invocation, caller, decision);
     const start = Date.now();
-    const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);
+    const actualPath = await (await import("../../qmd-sdk/runtime.ts")).inspect(context);
     return { schema:"engram.qmd.capabilities.v1", compatible:true, qmd:{
       schema:"qmd.capabilities.v1",version:"2.9.0+engram-sdk",embed:{
         multipleCollections:true,indexScopedLock:true,structuredOutput:true}},
@@ -159,7 +159,7 @@ export async function inspectQmdStatus(
   if (sdkRoute(context)) {
     assertCurrentDecision(context, invocation, caller, decision);
     const start = Date.now();
-    const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);
+    const actualPath = await (await import("../../qmd-sdk/runtime.ts")).inspect(context);
     return { schema:"engram.qmd.status.v1", index:{expectedPath:context.physicalIndex.path,
       actualPath,key:context.physicalIndex.key,exists:true,matches:true},
       operationRecord:recordSdk(context, invocation, new Date(start).toISOString(),

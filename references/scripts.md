@@ -17,18 +17,12 @@ up before replacement. The installer verifies `handler.js` + `HOOK.md` for all
 11 entries and fails before mutation if the required OLL hook pair is absent
 from canonical source. Restart the gateway after a manual install.
 
-## install-qmd.js — Install QMD search engine
+## install-qmd.js — local QMD SDK
 
-```bash
-bun skills/engram/scripts/install-qmd.js [--variant local|jina|ollama] [--jina-key <key>] [--ollama-key <key>] [--ollama-url <url>]
-```
-
-Interactive installer for QMD. Three variants:
-- **local** — GPU/CPU embeddings via Vulkan/llama.cpp (recommended for desktop)
-- **jina** — Cloud embeddings via Jina AI API, free tier 1M tokens/month (recommended for Docker/VPS)
-- **ollama** — Ollama embeddings локально через REST. Альтернатива Local если Vulkan/CUDA недоступен.
-
-Handles npm install, API key configuration, .env file creation, and verification.
+`bun skills/engram/scripts/install-qmd.js [--check]` verifies the pinned SDK.
+Without --check it installs missing local dependencies from the frozen lockfile.
+It never configures credentials, creates an index, or installs a global CLI.
+See [SDK deployment](qmd-setup.md).
 
 ## install-cron.js — Legacy compatibility heartbeat cron
 

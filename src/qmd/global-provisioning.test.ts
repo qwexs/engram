@@ -221,7 +221,7 @@ test("SDK registration bypasses legacy CLI, preserves exclusions and rolls back 
   const {root, manifest} = fixture();
   const path = manifest.indexPath;
   mkdirSync(dirname(path));
-  const {createStore} = await import("../../qmd-bge-lab/node_modules/@tobilu/qmd/dist/index.js");
+  const {createStore} = await import("../../qmd-sdk/node_modules/@tobilu/qmd/dist/index.js");
   const store = await createStore({dbPath:path});
   const first = manifest.registry.collections[0]!;
   const opts = {path:first.path,pattern:first.mask,ignore:["private/**"]};

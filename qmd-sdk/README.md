@@ -1,4 +1,12 @@
-Synthetic SDK experiment only. Install with bun install --frozen-lockfile --ignore-scripts.
+# Engram QMD SDK
+
+Production entry: runtime.ts. Keep package.json, bun.lock and the local dependency tree together.
+From the Engram root use `bun scripts/install-qmd.js --check`. The remaining benchmarks
+and migration notes are historical or synthetic tooling, not production entry points.
+
+## Lab scripts
+
+
 Run bun probe.ts --batch for loopback only. Adding --live requires managed Gateway execution
 and spends OpenRouter credits on synthetic strings. Test-only port 39147, alias allowlist
 and input cap; not a production transport. No retries, coordinator, Jina or production data.

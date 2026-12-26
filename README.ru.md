@@ -189,6 +189,8 @@ OLL наблюдает разрешённые friction-, correction-, preference
 
 ## Быстрый старт
 
+> Для общего SDK-индекса см. [настройку SDK](references/qmd-setup.md). Установка пакета не создаёт индекс. На действующем хосте не запускайте полный init и второй cron.
+
 Требования:
 
 - [OpenClaw](https://github.com/openclaw/openclaw);

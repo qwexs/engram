@@ -1409,11 +1409,7 @@ if (sdkIndex) {
   console.log('\nQMD collections registered; index freshness is delegated to the coordinator.');
   recordSkip('qmd-maintenance', 'update/embed', 'delegated to coordinator');
 } else {
-  console.log('\nQMD not found. Install:');
-  console.log('  Local (GPU):         npm i -g @nicepkg/qmd');
-  console.log('  Jina (Cloud):        npm i -g @qwexs/qmd');
-  console.log('  Ollama (Cloud/local): npm i -g @qwexs/qmd  (then set QMD_LLM_PROVIDER=ollama');
-  console.log('                        + OLLAMA_API_KEY or OLLAMA_BASE_URL=http://localhost:11434)');
+  console.log('\nNo QMD CLI available. For shared SDK setup see references/qmd-setup.md.');
   console.log('  Memory structure created without search indexing.');
   recordWarn('QMD not installed');
 }

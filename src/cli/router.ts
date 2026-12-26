@@ -11,7 +11,7 @@ import {
   type QmdDoctorData,
   type QmdStatusData,
 } from "../qmd/diagnostics.ts";
-import { executeQmdRead, type QmdReadData, type QmdReadOperation } from "../qmd/read.ts";
+import { executeQmdRead, type SdkReader, type QmdReadData, type QmdReadOperation } from "../qmd/read.ts";
 import { evaluateQmdRecallCorpus, loadRecallCorpus, type RecallEvaluatorResult } from "../qmd/recall-evaluator.ts";
 import type { QmdContextData } from "../qmd/types.ts";
 
@@ -127,7 +127,7 @@ function formatDoctor(data: QmdDoctorData): string {
   return lines.join("\n");
 }
 
-export async function route(invocation: ParsedInvocation): Promise<RoutedSuccess> {
+export async function route(invocation: ParsedInvocation, sdk?: SdkReader): Promise<RoutedSuccess> {
   const { command, options } = invocation;
 
   if (options.version) return { kind: "version", command: "version", version: VERSION };
@@ -179,7 +179,7 @@ export async function route(invocation: ParsedInvocation): Promise<RoutedSuccess
         operation: subcommand as QmdReadOperation,
         ...parsed,
         timeoutMs: options.timeoutMs,
-      });
+      }, { sdk });
       return {
         kind: "qmd-read",
         command: `qmd.${subcommand}`,

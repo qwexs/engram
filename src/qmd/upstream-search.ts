@@ -12,6 +12,18 @@ export interface SearchStore {
   searchVector(q: string, opts: { collection: string[]; limit: number; signal: AbortSignal }): Promise<Candidate[]>;
 }
 
+import { setTimeout as sleep } from 'node:timers/promises';
+
+function retryDelay(header: string | null, attempt: number): number {
+  const hint = header?.trim();
+  const delay = !hint ? NaN : /^\d+$/.test(hint)
+    ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+  if (Number.isNaN(delay)) return 2000 * 2 ** attempt;
+  // Never let an overflowing timer turn a long server cooldown into an immediate retry.
+  if (delay > 2_147_483_647) throw new Error('Retry exceeds timer range');
+  return Math.max(0, delay);
+}
+
 const model = 'jina-reranker-v2-base-multilingual';
 export async function hybridSearch(
   store: SearchStore, query: string, collections: string[], allowed: string[], key: string,
@@ -55,11 +67,21 @@ export async function hybridSearch(
   if (!candidates.length) return [];
   const documents = candidates.map(hit => hit.text);
   try {
-    const response = await request('https://api.jina.ai/v1/rerank', {
-      method: 'POST', redirect: 'error', signal: signal ?? AbortSignal.timeout(30000),
+    const deadline = signal ?? AbortSignal.timeout(30000);
+    const init: RequestInit = {
+      method: 'POST', redirect: 'error', signal: deadline,
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, query, documents, top_n: documents.length }),
-    });
+    };
+    let response: Response;
+    for (let attempt = 0; ; attempt++) {
+      deadline.throwIfAborted();
+      response = await request('https://api.jina.ai/v1/rerank', init);
+      if (response.status !== 429) break;
+      await response.body?.cancel();
+      if (attempt === 2) throw new Error('Jina retry limit');
+      await sleep(retryDelay(response.headers.get('retry-after'), attempt), undefined, { signal: deadline });
+    }
     if (!response.ok) throw new Error();
     const data = await response.json() as { results: { index: number; relevance_score: number }[] };
     if (!Array.isArray(data.results) || data.results.length !== documents.length) throw new Error();

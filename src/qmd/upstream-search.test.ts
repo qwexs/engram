@@ -42,3 +42,40 @@ test('rejects incomplete, repeated, out-of-range and nonnumeric scores', async (
   }
   await expect(run([first])).rejects.toThrow('Jina');
 });
+
+test('Jina retries 429 with the same payload and deadline, accepting seconds and HTTP dates', async () => {
+  const bodies = new Set(), signals = new Set();
+  const hints = ['0', new Date(0).toUTCString()];
+  let calls = 0;
+  const rows = await hybridSearch(store, 'q', ['a','b'], ['a','b'], 'fake', async (_, init) => {
+    bodies.add(init.body);
+    signals.add(init.signal);
+    const hint = hints[calls++];
+    return hint ? new Response(null, {status:429, headers:{'Retry-After':hint}})
+      : Response.json({results:[{index:1,relevance_score:.9},{index:0,relevance_score:.1}]});
+  });
+  expect([calls, bodies.size, signals.size]).toEqual([3,1,1]);
+  expect(rows[0].filepath).toBe(other.filepath);
+});
+
+test('Jina bounds throttled attempts and never retries authentication errors', async () => {
+  for (const status of [429,401]) {
+    let calls = 0;
+    await expect(hybridSearch(store,'q',['a','b'],['a','b'],'fake',async () => {
+      calls++;
+      return new Response(null,{status,headers:{'Retry-After':'0'}});
+    })).rejects.toThrow('Jina');
+    expect(calls).toBe(status === 429 ? 3 : 1);
+  }
+});
+
+test('Jina cooldown and fallback backoff respect cancellation', async () => {
+  for (const headers of [new Headers(),new Headers({'Retry-After':'60'})]) {
+    let calls = 0;
+    await expect(hybridSearch(store,'q',['a','b'],['a','b'],'fake',async () => {
+      calls++;
+      return new Response(null,{status:429,headers});
+    },{signal:AbortSignal.timeout(25)})).rejects.toThrow('Jina');
+    expect(calls).toBe(1);
+  }
+});

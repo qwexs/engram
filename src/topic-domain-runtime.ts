@@ -17,6 +17,7 @@ import { readExecutionProfiles } from "./memory-observation/execution-profiles.t
 import { readModelTransition } from "./memory-observation/model-transition.ts";
 import { publishTopicProfileExtension, resumeTopicProfileExtension } from "./memory-observation/topic-profile-extension.ts";
 import { auditQmdGlobalRegistry, type QmdGlobalRegistry } from "./qmd/global-registry.ts";
+import { sdkRoute } from "./qmd/upstream-route.ts";
 import { resolveQmdContext } from "./qmd/context.ts";
 import { markWorkspaceQmdDirty } from "./qmd/maintenance-integration.ts";
 import {
@@ -215,7 +216,10 @@ function ancestorsOf(registry: QmdGlobalRegistry, workspaceId: string): Set<stri
 
 function addCollection(registry: QmdGlobalRegistry, collection: { name: string; path: string; owner: string; mask: string }): void {
   const matches = registry.collections.filter((entry) => entry.name === collection.name || resolve(entry.path) === resolve(collection.path));
-  if (matches.length > 1 || (matches.length === 1 && JSON.stringify(matches[0]) !== JSON.stringify(collection))) {
+  if (matches.length > 1 || (matches.length === 1 && (
+    matches[0].name !== collection.name || matches[0].owner !== collection.owner ||
+    matches[0].path !== collection.path || matches[0].mask !== collection.mask
+  ))) {
     throw new Error(`QMD collection collision: ${collection.name}`);
   }
   if (!matches.length) registry.collections.push(collection);
@@ -370,7 +374,21 @@ export async function ensureTopicDomainRuntime(options: TopicDomainRuntimeOption
     const audit = auditQmdGlobalRegistry(freshRegistry);
     if (!audit.ok) throw new Error(`QMD registry update is invalid: ${audit.findings.filter((item) => item.severity === "error").map((item) => item.code).join(",")}`);
 
-    for (const item of [
+    const indexContext = resolveQmdContext({value:workspace,source:"explicit"});
+    if (sdkRoute(indexContext)) {
+      const {planQmdGlobalProvisioning, applyQmdGlobalProvisioning} = await import("./qmd/global-provisioning.ts");
+      const manifest = freshGlobalManifest as import("./qmd/global-migration.ts").QmdGlobalMigrationManifest;
+      if (manifest.indexPath !== indexContext.physicalIndex.path || indexContext.selector.kind !== "named"
+          || manifest.registry.index.name !== indexContext.selector.name) throw new Error("Topic SDK index mismatch");
+      const plan = planQmdGlobalProvisioning(manifest);
+      if (plan.actions.some(a => a.status === "add" && !collections.includes(a.name)))
+        throw new Error("Topic provisioning would add unrelated collections");
+      if (plan.summary.add) {
+        const backup = join(dirname(plan.indexPath), "topic-provision-" + randomUUID());
+        await applyQmdGlobalProvisioning(manifest, backup, plan.index);
+        console.log("QMD provisioning backup: " + backup);
+      }
+    } else for (const item of [
       { collection: domainCollection, path: domainPath, mask: "**/*.md" },
       { collection: memoryCollection, path: sessionPath, mask: "*.md" },
     ]) {

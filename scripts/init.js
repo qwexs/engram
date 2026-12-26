@@ -9,7 +9,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { loadEngramConfig, resolveQmdCommand } from './config.js';
-import { addQmdCollectionSync, listQmdCollections, probeQmdExecutable } from './_lib/qmd-provision.js';
+import { usesSdkIndex, addQmdCollectionSync, listQmdCollections, probeQmdExecutable } from './_lib/qmd-provision.js';
 
 const { values: args } = parseArgs({
   options: {
@@ -83,7 +83,7 @@ Options:
                              waits for a single y/N before proceeding.
   --dry-run                  Print the full plan without executing
   --skip-gateway-restart      Do not run 'openclaw gateway restart' (CI / test env)
-  --workspace-only           Provision only workspace-local files and QMD collections.
+  --workspace-only           Workspace foundation; shared SDK registration is deferred.
                              Skip shared hooks, global config edits, cron, and gateway restart.
   --child-timeout-ms <ms>    Maximum runtime for child CLI/QMD operations (default: 120000)
   -h, --help                Show this help
@@ -95,7 +95,7 @@ What it does:
      Fresh OLL state is enabled in active mode with a matching projection
   4. Sets up QMD collections for search
   5. Auto-detects Telegram sessions from openclaw.json (optional)
-  6. Registers QMD collections (freshness is delegated to the coordinator)
+  6. Registers legacy collections; shared SDK uses global provisioning
   7. Installs the complete OpenClaw hook set and verifies OLL hook read-back
   8. Installs deterministic non-OLL heartbeat cron (optional)
   9. Runs backfill-domain-agents for topic-thread domains (optional)
@@ -125,7 +125,8 @@ Examples:
 
 const WORKSPACE = resolve(args.workspace || process.cwd());
 const config = loadEngramConfig(WORKSPACE);
-const QMD = resolveQmdCommand(WORKSPACE);
+const sdkIndex = usesSdkIndex(WORKSPACE);
+const QMD = sdkIndex ? null : resolveQmdCommand(WORKSPACE);
 const agentId = args['agent-id'] || config.agent.replace(/^agent-/, '') || 'main';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = process.env.ENGRAM_SKILL_DIR || resolve(SCRIPT_DIR, '..');
@@ -220,7 +221,7 @@ function recordError(item) { plan.errors.push(item); }
 if (!dryRun && !args['yes'] && !args['force']) {
   console.log(`\nengram init — this will:`);
   console.log(`  • create memory/ and life/ directories in: ${WORKSPACE}`);
-  console.log(`  • register QMD collections (without indexing or embedding)`);
+  console.log(sdkIndex ? "  • defer SDK registration to global provisioning" : "  • register QMD collections (without indexing or embedding)");
   if (!WORKSPACE_ONLY) {
     console.log(`  • install/overwrite engram hooks (with backup)`);
     console.log(`  • disable the built-in session-memory hook`);
@@ -267,7 +268,7 @@ function qmdAvailable() {
 }
 
 const qmdVariant = detectQmdVariant();
-const hasQmd = qmdAvailable();
+const hasQmd = !sdkIndex && qmdAvailable();
 
 // --- AC5: Determine cron schedule from engram.json ---
 // Priority:
@@ -1345,7 +1346,11 @@ if (hasQmd) {
 }
 
 // --- QMD collections ---
-if (hasQmd) {
+if (sdkIndex) {
+  const name = `openclaw-memory-agent-${agentId}-main`;
+  console.log("SDK: registration deferred to global provisioning: " + name);
+  recordSkip("qmd-collection", name, "SDK: global registry and provisioning required");
+} else if (hasQmd) {
   console.log('\nSetting up QMD collections...');
   const workspaceCollection = {
     path: `memory/agent-${agentId}/main`,

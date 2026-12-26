@@ -11,7 +11,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { findLatestDailyNoteWithContent, parseMarkdownSections, buildAutoDerivedStatus } from './_lib/auto-derive-status.js';
 import { join, resolve, dirname, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addQmdCollection } from './_lib/qmd-provision.js';
+import { usesSdkIndex, addQmdCollection } from './_lib/qmd-provision.js';
 import { ensureTopicDomainRuntime, hasActiveTopicMemoryWorker } from '../src/topic-domain-runtime.ts';
 import { buildDomainPayload } from '../hooks/_lib/domain-inject.ts';
 
@@ -333,6 +333,7 @@ if (domainType === 'group-direct') {
   console.warn(`⚠️  --group указан, но тип домена ${domainType} (не group-direct). Игнорирую.`);
 }
 
+const sdkIndex = usesSdkIndex(WORKSPACE);
 const domainsDir = join(sessionDomain ? realpathSync(WORKSPACE) : WORKSPACE, 'memory', 'domains');
 const domainDir = join(domainsDir, domain);
 
@@ -778,7 +779,11 @@ async function registerCollection(entry) {
   }
 }
 
-for (const entry of collectionsToRegister) await registerCollection(entry);
+if (!sdkIndex) {
+  for (const entry of collectionsToRegister) await registerCollection(entry);
+} else if (!prepareSessionDomain) {
+  console.log("SDK: registration via topic runtime or global provisioning only.");
+}
 
 let topicRuntime = null;
 try {

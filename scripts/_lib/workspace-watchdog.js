@@ -418,6 +418,7 @@ function checkQmd(workspace, registry, engram, findings, options = {}) {
         const result = listQmdCollections({ workspace, timeoutMs: 30000 });
         return {
           status: result.exitCode ?? (result.spawnError ? 127 : 0),
+          sdk: result.sdk,
           stdout: result.stdout,
           stderr: result.stderr,
           error: result.spawnError ? new Error(result.spawnError.message) : null,
@@ -437,14 +438,14 @@ function checkQmd(workspace, registry, engram, findings, options = {}) {
   }
   const cliCollections = parseQmdCollections(list.stdout);
   const known = new Set(cliCollections.keys());
-  const indexCollections = readQmdIndexCollections(workspace, findings);
+  const indexCollections = list.sdk ? new Map() : readQmdIndexCollections(workspace, findings);
   const collections = new Map(cliCollections);
   enrichQmdMetadata(collections, indexCollections);
   const maintenanceCollections = Array.isArray(engram?.qmd?.collections)
     ? [...new Set(engram.qmd.collections.map((c) => String(c)).filter(Boolean))]
     : [];
   let qmdCapabilities = null;
-  if (maintenanceCollections.length > 1) {
+  if (maintenanceCollections.length > 1 && !list.sdk) {
     const capabilities = options.qmdCapabilitiesStdout != null
       ? { status: 0, stdout: String(options.qmdCapabilitiesStdout), stderr: "", error: null }
       : (() => {

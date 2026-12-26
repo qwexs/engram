@@ -1,11 +1,36 @@
-import { resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { sdkRoute } from "../../src/qmd/upstream-route.ts";
+
+import { resolve, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { resolveQmdContext } from "../../src/qmd/context.ts";
 import { createBootstrapQmdContext } from "../../src/qmd/bootstrap.ts";
 import { buildQmdInvocation } from "../../src/qmd/invocation.ts";
 import { authorizeQmdInvocation } from "../../src/qmd/policy.ts";
 import { runQmdInvocation, runQmdInvocationSync } from "../../src/qmd/runner.ts";
+
+export function usesSdkIndex(workspace) {
+  if (!existsSync(join(workspace, "engram.json"))) return false;
+  const config = JSON.parse(readFileSync(join(workspace, "engram.json"), "utf8"));
+  if (!config.qmd?.index || config.qmd.localIndex === true) return false;
+  const context = resolveQmdContext({value:resolve(workspace), source:"explicit"});
+  if (sdkRoute(context)) return true;
+  if (config.qmd.command === "/usr/bin/false") throw new Error("SDK-only workspace requires a valid SDK marker");
+  return false;
+}
+
+function sdkCollection(context, collection, path, mask) {
+  const marker = sdkRoute(context);
+  if (!marker) return null;
+  const route = JSON.parse(readFileSync(marker, "utf8"));
+  const c = route.collections?.[collection];
+  if (route.dbPath !== context.physicalIndex.path || !context.policy.ownedCollections.includes(collection)
+      || c?.path !== resolve(path) || c?.pattern !== mask)
+    throw new Error("SDK registration requires the approved global registry: " + collection);
+  const existing = existingCollection(context, collection, path, mask);
+  if (!existing) throw new Error("SDK catalog missing collection: " + collection);
+  return existing;
+}
 
 function diagnosticsCaller() {
   return { kind: "provisioning", allowedCollections: [], capabilities: ["diagnostics"] };
@@ -48,7 +73,7 @@ export async function addQmdCollection({ workspace, collection, path, mask, time
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
   const decision = authorizeQmdInvocation(context, invocation, caller);
-  const existing = existingCollection(context, collection, path, mask);
+  const existing = sdkCollection(context, collection, path, mask) ?? existingCollection(context, collection, path, mask);
   if (existing) return existing;
   return runQmdInvocation(context, invocation, { caller, decision });
 }
@@ -69,7 +94,7 @@ export function addQmdCollectionSync({ workspace, collection, path, mask, timeou
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
   const decision = authorizeQmdInvocation(context, invocation, caller);
-  const existing = existingCollection(context, collection, path, mask);
+  const existing = sdkCollection(context, collection, path, mask) ?? existingCollection(context, collection, path, mask);
   if (existing) return existing;
   return runQmdInvocationSync(context, invocation, { caller, decision });
 }
@@ -82,6 +107,23 @@ export function listQmdCollections({ workspace, timeoutMs }) {
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
   const decision = authorizeQmdInvocation(context, invocation, caller);
+  const marker = sdkRoute(context);
+  if (marker) {
+    const route = JSON.parse(readFileSync(marker, "utf8"));
+    if (route.dbPath !== context.physicalIndex.path) throw new Error("SDK route mismatch");
+    const allowed = new Set([...context.policy.ownedCollections, ...context.policy.readableCollections]);
+    const db = new Database(context.physicalIndex.path, {readonly:true});
+    try {
+      const lines = [];
+      for (const row of db.query("SELECT name,path,pattern FROM store_collections").all()) {
+        if (!allowed.has(row.name)) continue;
+        const c = route.collections[row.name];
+        if (c?.path !== row.path || c.pattern !== row.pattern) throw new Error("SDK catalog drift: " + row.name);
+        lines.push(row.name + " (qmd://" + row.name + "/)", "  Path: " + row.path, "  Pattern: " + row.pattern);
+      }
+      return {ok:true, exitCode:0, stdout:lines.join("\n"), stderr:"", sdk:true};
+    } finally { db.close(); }
+  }
   return runQmdInvocationSync(context, invocation, { caller, decision });
 }
 

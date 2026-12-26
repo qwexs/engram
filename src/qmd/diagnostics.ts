@@ -1,3 +1,4 @@
+import { sdkRoute } from "./upstream-route.ts";
 import { resolve } from "node:path";
 import {
   CliError,
@@ -102,7 +103,7 @@ export async function inspectQmdCapabilities(
   });
   const caller = options.caller ?? OPERATOR_CALLER;
   const decision = authorizeQmdInvocation(context, invocation, caller);
-  if (context.upstream) {
+  if (sdkRoute(context)) {
     assertCurrentDecision(context, invocation, caller, decision);
     const start = Date.now();
     const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);
@@ -155,7 +156,7 @@ export async function inspectQmdStatus(
   });
   const caller = options.caller ?? OPERATOR_CALLER;
   const decision = authorizeQmdInvocation(context, invocation, caller);
-  if (context.upstream) {
+  if (sdkRoute(context)) {
     assertCurrentDecision(context, invocation, caller, decision);
     const start = Date.now();
     const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);

@@ -1,3 +1,4 @@
+import { sdkRoute } from "../src/qmd/upstream-route.ts";
 import { createStore, RemoteEmbedder } from '@tobilu/qmd';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -16,7 +17,7 @@ const model = new RemoteEmbedder(embed, embedOptions).modelName;
 function check(ctx: QmdContext) {
   const dbPath = ctx.physicalIndex.path;
   const pkg = JSON.parse(readFileSync(join(import.meta.dir,'node_modules/@tobilu/qmd/package.json'),'utf8'));
-  if (!ctx.upstream || pkg.version !== '2.9.0' || realpathSync(dbPath) !== dbPath)
+  if (!sdkRoute(ctx) || pkg.version !== '2.9.0' || realpathSync(dbPath) !== dbPath)
     throw Error('Invalid upstream SDK binding');
   return dbPath;
 }
@@ -33,7 +34,7 @@ export async function reader(ctx: QmdContext) {
 export function writer(registry: QmdGlobalRegistry): QmdMaintenanceExecutor {
   return async (ctx,inv,auth) => {
     const dbPath = check(ctx);
-    const plan = JSON.parse(readFileSync(join(dirname(dbPath),'plan.json'),'utf8'));
+    const plan = JSON.parse(readFileSync(sdkRoute(ctx)!,'utf8'));
     if (plan.dbPath !== dbPath || Object.keys(plan.collections).length !== registry.collections.length ||
       registry.collections.some(c => plan.collections[c.name]?.path !== c.path ||
         plan.collections[c.name]?.pattern !== c.mask)) throw Error('SDK collection manifest drift');

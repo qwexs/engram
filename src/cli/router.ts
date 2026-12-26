@@ -1,3 +1,4 @@
+import { sdkRoute } from "../qmd/upstream-route.ts";
 import type { ParsedInvocation } from "./args.ts";
 import { usageError } from "./errors.ts";
 import { parseQmdReadArgs } from "./qmd-read-args.ts";
@@ -144,7 +145,7 @@ export async function route(invocation: ParsedInvocation, sdk?: SdkReader): Prom
         throw usageError("engram qmd resolve does not accept command arguments.", { commandArgs: args });
       }
       const context = resolveQmdContext(options.workspace);
-      const data: QmdContextData = { schema: "engram.qmd.context.v1", ...context };
+      const data: QmdContextData = { schema: "engram.qmd.context.v1", ...context, ...(sdkRoute(context) ? { upstream: true as const, command: { executable: "engram-internal-qmd-sdk", prefixArgs: [] } } : {}) };
       return { kind: "qmd-context", command: "qmd.resolve", data, text: formatQmdContext(data) };
     }
     if (subcommand === "capabilities" || subcommand === "status") {

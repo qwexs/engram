@@ -1,15 +1,30 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import type { QmdContext } from './types.ts';
 
-export function upstreamPath(name: string, original: string): string | undefined {
-  const selector = join(import.meta.dir, '../../.engram-private/qmd-route.json');
+// Deliberately outside context.ts: the observation plugin and dirty receipts
+// keep the exact same named, canonical index identity across engine changes.
+export function sdkRoute(ctx: QmdContext): string | undefined {
+  if (ctx.selector.kind !== 'named') return;
+  const path = ctx.physicalIndex.path;
+  const version = () => {
+    const db = new Database(path, { readonly: true });
+    try { return (db.query('PRAGMA user_version').get() as {user_version:number}).user_version; }
+    finally { db.close(); }
+  };
+  const marker = path + '.engram-sdk.json';
   let raw: string;
-  try { raw = readFileSync(selector, 'utf8'); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; throw e; }
+  try { raw = readFileSync(marker, 'utf8'); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    if (existsSync(path) && version() >= 2) throw Error('Missing SDK marker for upgraded QMD database');
+    return;
+  }
   const route = JSON.parse(raw);
-  if (route.name !== name) return;
-  if (route.paused || route.previous !== original || !isAbsolute(route.path) ||
-      route.path === original || realpathSync(route.path) !== route.path || !statSync(route.path).isFile())
-    throw Error('QMD route paused or invalid');
-  return route.path;
+  if (route.schema !== 'engram.qmd.sdk.v1' || route.name !== ctx.selector.name ||
+      version() !== 2 || route.paused !== false || route.path !== path || realpathSync(path) !== path ||
+      realpathSync(marker) !== marker || !statSync(path).isFile() ||
+      (statSync(marker).mode & 0o022) !== 0 || statSync(marker).uid !== statSync(path).uid)
+    throw Error('QMD SDK route paused or invalid');
+  return marker;
 }

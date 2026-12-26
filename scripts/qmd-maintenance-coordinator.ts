@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { sdkRoute } from "../src/qmd/upstream-route.ts";
 import { recoverDaily } from "../src/qmd/daily-handoff.ts";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -119,7 +120,7 @@ try {
     timeoutMs,
     allowPartialDirtyScope: options["allow-partial-dirty-scope"] === true,
     trustedCollections,
-    execute: context.upstream ? (await import("../qmd-bge-lab/runtime.ts")).writer(registry) : boundedMaintenanceEmbed(embedBatch),
+    execute: sdkRoute(context) ? (await import("../qmd-bge-lab/runtime.ts")).writer(registry) : boundedMaintenanceEmbed(embedBatch),
   });
   const maintenanceState = readQmdMaintenanceState(
     stateRoot ?? resolveQmdMaintenanceStateRoot(),

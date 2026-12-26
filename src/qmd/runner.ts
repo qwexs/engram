@@ -1,3 +1,4 @@
+import { sdkRoute } from "./upstream-route.ts";
 import { performance } from "node:perf_hooks";
 import { spawnSync } from "node:child_process";
 import { policyError } from "../cli/errors.ts";
@@ -125,6 +126,7 @@ export async function runQmdInvocation(
   const started = performance.now();
   const { caller, decision } = options;
   assertCurrentDecision(context, invocation, caller, decision);
+  if (sdkRoute(context)) throw policyError("Legacy CLI cannot open the SDK index.");
   let stdout = "";
   let stderr = "";
   let exitCode: number | null = null;
@@ -215,6 +217,7 @@ export function runQmdInvocationSync(
   const started = performance.now();
   const { caller, decision } = options;
   assertCurrentDecision(context, invocation, caller, decision);
+  if (sdkRoute(context)) throw policyError("Legacy CLI cannot open the SDK index.");
   let stdout = "";
   let stderr = "";
   let exitCode: number | null = null;

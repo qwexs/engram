@@ -1,3 +1,4 @@
+import { sdkRoute } from "./upstream-route.ts";
 import { qmdOperationError, timeoutError } from "../cli/errors.ts";
 import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
@@ -44,7 +45,7 @@ export async function executeQmdRead(
     capabilities: ["diagnostics", "read"],
   };
   const decision = authorizeQmdInvocation(context, invocation, caller);
-  if (context.upstream && !runner.sdk) {
+  if (sdkRoute(context) && !runner.sdk) {
     assertCurrentDecision(context, invocation, caller, decision);
     const host = await (await import("../../qmd-bge-lab/runtime.ts")).reader(context);
     try { return await executeQmdRead(context, request, { ...runner, sdk: host.sdk }); }

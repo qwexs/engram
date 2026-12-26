@@ -119,7 +119,7 @@ try {
     timeoutMs,
     allowPartialDirtyScope: options["allow-partial-dirty-scope"] === true,
     trustedCollections,
-    execute: boundedMaintenanceEmbed(embedBatch),
+    execute: context.upstream ? (await import("../qmd-bge-lab/runtime.ts")).writer(registry) : boundedMaintenanceEmbed(embedBatch),
   });
   const maintenanceState = readQmdMaintenanceState(
     stateRoot ?? resolveQmdMaintenanceStateRoot(),

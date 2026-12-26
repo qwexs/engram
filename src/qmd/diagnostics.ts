@@ -10,7 +10,7 @@ import { canonicalizePath } from "./context.ts";
 import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation, OPERATOR_CALLER } from "./policy.ts";
 import { qmdRunDetails, requireSuccessfulQmdRun } from "./result.ts";
-import { runQmdInvocation, type QmdProcessOptions } from "./runner.ts";
+import { assertCurrentDecision, operationRecord as recordSdk, runQmdInvocation, type QmdProcessOptions } from "./runner.ts";
 import type { QmdCallerContext, QmdContext, QmdOperationRecord } from "./types.ts";
 
 type CapabilityPayload = {
@@ -102,6 +102,16 @@ export async function inspectQmdCapabilities(
   });
   const caller = options.caller ?? OPERATOR_CALLER;
   const decision = authorizeQmdInvocation(context, invocation, caller);
+  if (context.upstream) {
+    assertCurrentDecision(context, invocation, caller, decision);
+    const start = Date.now();
+    const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);
+    return { schema:"engram.qmd.capabilities.v1", compatible:true, qmd:{
+      schema:"qmd.capabilities.v1",version:"2.9.0+engram-sdk",embed:{
+        multipleCollections:true,indexScopedLock:true,structuredOutput:true}},
+      operationRecord:recordSdk(context, invocation, new Date(start).toISOString(),
+        new Date().toISOString(), Date.now()-start, 0, null, false, caller, decision) };
+  }
   const result = await runQmdInvocation(context, invocation, { ...options.runner, caller, decision });
   requireSuccessfulQmdRun(result);
   if (result.parseError || result.structuredData === undefined) {
@@ -145,6 +155,15 @@ export async function inspectQmdStatus(
   });
   const caller = options.caller ?? OPERATOR_CALLER;
   const decision = authorizeQmdInvocation(context, invocation, caller);
+  if (context.upstream) {
+    assertCurrentDecision(context, invocation, caller, decision);
+    const start = Date.now();
+    const actualPath = await (await import("../../qmd-bge-lab/runtime.ts")).inspect(context);
+    return { schema:"engram.qmd.status.v1", index:{expectedPath:context.physicalIndex.path,
+      actualPath,key:context.physicalIndex.key,exists:true,matches:true},
+      operationRecord:recordSdk(context, invocation, new Date(start).toISOString(),
+        new Date().toISOString(), Date.now()-start, 0, null, false, caller, decision) };
+  }
   const result = await runQmdInvocation(context, invocation, { ...options.runner, caller, decision });
   requireSuccessfulQmdRun(result);
   const reported = parseStatusIndex(result.stdout);

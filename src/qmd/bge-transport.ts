@@ -23,25 +23,8 @@ async function parseResponse(response: Response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-/** One owner per fixed port. QMD includes this endpoint in its vector-space id.
- * Keep SDK batches small: its outer HTTP timeout is 30s including queue time.
- * The upstream key must not be passed to QMD; give it only the local token.
- */
-export async function startBgeTransport(key: string, port: number, client: Client = {
-  post: (url, init) => fetch(url, init),
-  wait: (ms, signal) => sleep(ms, undefined, { signal }),
-}, mode: "paced" | "bulk" = "paced") {
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !key || !/^[!-~]+$/.test(key))
-    throw new Error('Invalid BGE transport configuration');
-
-  const token = randomBytes(32).toString('hex');
-  const metrics = { requests: 0 };
-  const stop = new AbortController();
-  const batchSize = mode === "bulk" ? 16 : 4;
+function makeSender(key: string, client: Client, mode: 'paced' | 'bulk', metrics: { requests: number }) {
   let next = 0;
-  let queue = Promise.resolve();
-  let pending = 0;
-
   async function send(input: string[], signal: AbortSignal): Promise<number[][]> {
     signal.throwIfAborted();
     const remaining = Math.ceil(next - performance.now());
@@ -86,6 +69,42 @@ export async function startBgeTransport(key: string, port: number, client: Clien
     });
   }
 
+  return send;
+}
+
+// QMD 2.9 remote-openai models embed the unmodified query.
+export async function embedBgeQuery(query: string, signal: AbortSignal, key: string, client: Client = {
+  post: (url, init) => fetch(url, init),
+  wait: (ms, signal) => sleep(ms, undefined, { signal }),
+}) {
+  if (!key || !/^[!-~]+$/.test(key) || !query.trim() || Buffer.byteLength(query) > 65536)
+    throw new Error('Invalid BGE query configuration');
+  const send = makeSender(key, client, 'bulk', { requests: 0 });
+  const [vector] = await send([query], signal);
+  signal.throwIfAborted();
+  return vector!;
+}
+
+/** One owner per fixed port. QMD includes this endpoint in its vector-space id.
+ * Keep SDK batches small: its outer HTTP timeout is 30s including queue time.
+ * The upstream key must not be passed to QMD; give it only the local token.
+ */
+export async function startBgeTransport(key: string, port: number, client: Client = {
+  post: (url, init) => fetch(url, init),
+  wait: (ms, signal) => sleep(ms, undefined, { signal }),
+}, mode: "paced" | "bulk" = "paced") {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !key || !/^[!-~]+$/.test(key))
+    throw new Error('Invalid BGE transport configuration');
+
+  const token = randomBytes(32).toString('hex');
+  const metrics = { requests: 0 };
+  const stop = new AbortController();
+  const batchSize = mode === "bulk" ? 16 : 4;
+
+  let queue = Promise.resolve();
+  let pending = 0;
+
+  const send = makeSender(key, client, mode, metrics);
   const server = Bun.serve({
     hostname: '127.0.0.1', port, reusePort: false, idleTimeout: 35,
     maxRequestBodySize: 2 * 1024 * 1024,

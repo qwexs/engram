@@ -12,6 +12,7 @@ export type QmdContextWarning = {
 };
 
 export type QmdContext = {
+  upstream?: true;
   workspace: string;
   workspaceSource: Workspace["source"];
   topology: "isolated" | "shared";

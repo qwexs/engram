@@ -1,4 +1,3 @@
-import { upstreamPath } from "./upstream-route.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -262,11 +261,9 @@ export function resolveQmdContext(
   const ownedCollections = resolveOwnedCollections(qmd, warnings);
   const selector = resolveSelector(qmd, workspace, warnings);
   const physical = physicalPath(selector, workspace, runtime);
-  const original = selector.kind === "local" || runtime.platform === process.platform
+  const path = selector.kind === "local" || runtime.platform === process.platform
     ? canonicalizePath(physical)
     : physical;
-  const upstream = selector.kind === "named" ? upstreamPath(selector.name, original) : undefined;
-  const path = upstream ?? original;
   const readableCollections = resolveReadableCollections(workspace, config, qmd, ownedCollections, warnings);
 
   return {
@@ -279,8 +276,7 @@ export function resolveQmdContext(
       key: createHash("sha256").update(path).digest("hex"),
       exists: existsSync(path),
     },
-    ...(upstream ? { upstream: true as const } : {}),
-    command: upstream ? { executable: "engram-internal-qmd-sdk", prefixArgs: [] } : resolveCommand(qmd, runtime),
+    command: resolveCommand(qmd, runtime),
     policy: { ownedCollections, readableCollections },
     warnings,
   };

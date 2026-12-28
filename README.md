@@ -122,10 +122,12 @@ Domains give ephemeral workers and long-running chats a persistent, bounded cont
 | Domain type | Binding | Typical use |
 |---|---|---|
 | `topic-thread` | forum topic | project channel with curated memory |
-| `peer-direct` | DM | private 1:1 contour |
+| `peer-direct` | Telegram account and direct peer | separate instructions and daily notes per DM |
 | `group-direct` | group | shared group contour |
 | `dev-project` | KG entity or session binding | project work or multiple chats in one domain |
 | `cron-task` | schedule | background workers with durable state |
+
+[Telegram DMs](references/peer-direct.md) can share one agent and Memory Worker while keeping separate domains, receipts and QMD collections. Builds with `--add-main-peers` can opt in on an existing mixed `main` v6 Worker. The feature defaults to off. Account-scoped routes can start a new conversation context. Tools and readable collections remain shared within the workspace.
 
 [Multiple sessions in one domain](references/domain-sessions.md) can share daily notes and one QMD collection. For employee chats, one agent and Gateway profile serve the workspace. A trusted service selects the employee’s domain on every turn and checks chat access. Each chat keeps its own history and Worker receipts.
 

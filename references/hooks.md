@@ -20,6 +20,17 @@
 
 > **Note:** Disable the built-in `session-memory` hook when enabling `engram-session-memory` — they serve the same purpose but write to different locations.
 
+## Telegram DM identity on main
+
+For builds with [optional main DM enrollment](peer-direct.md#choose-the-worker),
+the shared resolver checks the workspace allowlist on both `agent:bootstrap`
+and `message:received`. Domain injection still runs at bootstrap. Do not
+install a second message handler. With the option enabled, the same verified
+key must select the same domain and `telegram-<account>-direct-<peer>`
+segment on both paths. An accountless key, an unlisted account, ambiguous
+registry entries or conflicting sender metadata must yield no peer context.
+With the option absent, existing selection and session segments are preserved.
+
 ## Execution order on `/new`
 
 1. `engram-session-end` fires on `command:new` → writes `<!-- session:end -->`

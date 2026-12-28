@@ -66,9 +66,11 @@ existing project rules require a separately authorized reviewed migration.
 
 ## Telegram DMs in a shared workspace
 
-Use the [peer-direct setup procedure](peer-direct.md) to add a user with
-separate domain rules and notes to a team agent. It covers both first-time
-activation and expanding the cohort of an existing batch Worker.
+Check the [Telegram DM enrollment paths](peer-direct.md#choose-the-worker)
+before provisioning an agent or job. Use the existing mixed main v6 Worker
+when the deployment supports and authorizes that option. The non-main v7
+procedure has a different activation contract. On an existing deployment,
+skip fresh init and preserve the existing QMD coordinator.
 
 ## QMD scheduler bootstrap (current contract)
 

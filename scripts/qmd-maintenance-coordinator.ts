@@ -70,6 +70,9 @@ The manifest may be a global registry or a migration/provisioning manifest
 containing a registry. This command is the only coordinated execution entry
 point; workspace heartbeats delegate when maintenance.mode=coordinated.
 
+--state-root only verifies the resolved path for this physical index.
+Use qmd-maintenance-root.ts offline to move an existing queue.
+
 Without --collections, routine maintenance uses the full registry. An
 --initial-backfill requires an explicit --collections subset and marks only
 that subset vector-dirty before the pass. --initial-sync requires an explicit

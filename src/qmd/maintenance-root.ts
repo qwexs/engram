@@ -54,7 +54,7 @@ export function maintenanceRoot(index: Index, workspaces: string[], runtime?: Ru
   const local = lstatSync(slot, { throwIfNoEntry: false });
   if (!pin && (!local || local.isDirectory())) return base;
   if (!pin?.isFile() || !local?.isFile() || pin.ino !== local.ino || pin.dev !== local.dev
-    || pin.nlink !== 2 || (pin.mode & 0o022) !== 0 || pin.uid !== statSync(index.path).uid
+    || realpathSync(slot) !== slot || pin.nlink !== 2 || (pin.mode & 0o022) !== 0 || pin.uid !== statSync(index.path).uid
     || realpathSync(index.path) !== index.path || createHash("sha256").update(index.path).digest("hex") !== index.key)
     throw contextError("QMD maintenance root conflict or interrupted transfer.");
   const binding = JSON.parse(readFileSync(marker, "utf8"));

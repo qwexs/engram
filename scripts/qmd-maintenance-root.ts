@@ -32,6 +32,10 @@ function move() {
   const registry = doc.registry ?? doc;
   const ctx = resolveQmdContext({ value: values.workspace, source: "explicit" });
   const index = ctx.physicalIndex;
+  if (doc.registry && (doc.schema !== "engram.qmd.global-migration.v1" || doc.indexPath !== index.path))
+    throw Error("Migration manifest does not identify this physical index");
+  if (lstatSync(index.path + ".engram-provision.lock", { throwIfNoEntry: false }))
+    throw Error("Provisioning lock present");
   if (!auditQmdGlobalRegistry(registry).ok || ctx.selector.kind !== "named" || ctx.selector.name !== registry.index.name
     || !index.exists || !statSync(index.path).isFile() || statSync(index.path).uid !== process.getuid!())
     throw Error("Expected the registry's existing named index and its service user");
@@ -57,6 +61,9 @@ function move() {
   idle(source.directory);
   if (!lstatSync(source.state).isFile() || lstatSync(source.state).nlink !== 1) throw Error("Unsafe state file");
   const state = readQmdMaintenanceState(from, index.key);
+  if (![state.updateCompletedGeneration, state.embedCompletedGeneration].every(
+    value => Number.isSafeInteger(value) && value >= 0 && value <= state.generation))
+    throw Error("Invalid maintenance completion counters");
   const bytes = readFileSync(source.state);
   const report = { indexKey: index.key, from, to, generation: state.generation,
     update: state.updateCompletedGeneration, embed: state.embedCompletedGeneration };

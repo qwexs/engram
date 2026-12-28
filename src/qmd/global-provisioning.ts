@@ -17,7 +17,7 @@ import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
 import { resolveNamedQmdIndexPath, resolveQmdContext } from "./context.ts";
 import { holdQmdIndexLease } from "./maintenance.ts";
-import { maintenanceRoot } from "./maintenance-root.ts";
+import { maintenanceRoot, resolveQmdMaintenanceStateRoot } from "./maintenance-root.ts";
 import { sdkRoute } from "./upstream-route.ts";
 import { assertCurrentDecision, runQmdInvocation } from "./runner.ts";
 import type { QmdGlobalMigrationManifest } from "./global-migration.ts";
@@ -211,9 +211,12 @@ function resolveNamedTarget(target: string, name: string, resolvePath: typeof re
   return path;
 }
 
-function lockTarget(path: string) {
+function lockTarget(path: string, removingIndex = false) {
   const key = createHash("sha256").update(path).digest("hex");
-  return holdQmdIndexLease(maintenanceRoot({ path, key }, []), key);
+  const root = maintenanceRoot({ path, key }, []);
+  if (removingIndex && root !== resolveQmdMaintenanceStateRoot())
+    throw new Error("Restore the external QMD queue before removing its physical index");
+  return holdQmdIndexLease(root, key);
 }
 
 async function applyLocked(
@@ -335,7 +338,7 @@ export function rollbackQmdGlobalProvisioning(
     throw new Error("backup target does not match the confirmed named index");
   }
   const lockPath = `${backup.indexPath}.engram-provision.lock`;
-  const release = lockTarget(resolve(backup.indexPath));
+  const release = lockTarget(resolve(backup.indexPath), !backup.targetExisted);
   let lock: number | undefined;
   try {
     lock = openSync(lockPath, "wx", 0o600);

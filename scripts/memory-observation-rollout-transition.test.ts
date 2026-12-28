@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -9,6 +9,7 @@ import { memoryObservationBinding, resolveMemoryObservationProjection } from "..
 import { resolveDeliveryScope } from "../src/context-delivery/contracts.ts";
 import { resolveDomainFromEvent } from "../hooks/_lib/domain-resolve.ts";
 import { markQmdDirty, readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
+import { inspectQmdMaintenancePayload } from "./_lib/qmd-scheduler.js";
 import { enrollSession } from "../src/memory-observation/enroll-session.ts";
 
 const repository = resolve(import.meta.dir, ".."), roots: string[] = [];
@@ -374,9 +375,17 @@ for (const moved of [false, true]) test("main v6 opts in to two verified peers w
     if (!existsSync(cli)) return;
     const sdk = Bun.spawnSync([process.execPath, join(repository, "qmd-sdk/peer-maintenance.fixture.ts"), workspace], { env });
     expect(success(sdk).completed).toBe(3);
-    const scheduled = Bun.spawnSync([process.execPath, join(repository, "scripts/qmd-maintenance-coordinator.ts"),
-      "--workspace", workspace, "--manifest", file("new.json")], { env });
-    expect(success(scheduled)).toMatchObject({ stateRoot: stateDir, status: "clean", currentGeneration: 3 });
+    delete env.OPENROUTER_API_KEY;
+    // Execute exactly the shell command generated for managed Gateway exec.
+    mkdirSync(file("skills"), { recursive: true });
+    symlinkSync(repository, file("skills/engram"));
+    const spec = success(Bun.spawnSync([process.execPath, join(repository, "scripts/install-qmd-maintenance-cron.js"),
+      "--workspace", workspace, "--manifest", file("new.json"), "--dry-run"], { env }));
+    const { execArgs, report } = inspectQmdMaintenancePayload(spec.payload)!;
+    const scheduled = Bun.spawnSync(["sh", "-c", execArgs.command], { env, cwd: execArgs.workdir });
+    expect(scheduled.exitCode, scheduled.stderr.toString()).toBe(0);
+    expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({ stateRoot: stateDir, indexKey: key,
+      status: "clean", currentGeneration: 3 });
     expect(readQmdMaintenanceState(stateDir, key)).toMatchObject({ updateCompletedGeneration: 3, embedCompletedGeneration: 3 });
     expect(readdirSync(file(state + "qmd/index-generations"))).toHaveLength(2);
   } else if (existsSync(cli)) {

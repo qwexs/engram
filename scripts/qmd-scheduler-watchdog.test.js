@@ -63,3 +63,14 @@ test("missing timeout cannot be recognized as a bounded script",()=>{
  const f=fixture();delete f.job.payload.timeoutSeconds;
  expect(codes(f.audit())).toContain("WD-QMD-SCHEDULER-CONTRACT");
 });
+
+test("a successful scheduler report cannot attest another queue",()=>{
+ const f=fixture(), config={qmd:{index:"fixture",collection:"sample",maintenance:{mode:"coordinated"}}};
+ writeFileSync(join(workspace,"engram.json"), JSON.stringify(config));
+ const audit=()=>auditQmdScheduler(workspace,config,f.inventory,{declarationPath:f.declarationPath});
+ expect(audit()).toEqual([]);
+ for(const mismatch of [{indexKey:"wrong"},{stateRoot:workspace}]){
+  writeFileSync(f.report,JSON.stringify({schema:"engram.qmd.maintenance-run.v1",status:"clean",provenance:[{failed:0}],...mismatch}));
+  expect(codes(audit())).toContain("WD-QMD-SCHEDULER-ROOT");
+ }
+});

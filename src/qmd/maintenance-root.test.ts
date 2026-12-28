@@ -48,6 +48,14 @@ test("offline move keeps bytes, identity, generation debt and one lease for ever
   const moved = qmdMaintenancePaths(f.external, f.index.key);
   const bytes = readFileSync(origin.state);
   expect(f.resolve()).toBe(f.base);
+  const lock = f.index.path + ".engram-provision.lock";
+  writeFileSync(lock, "");
+  expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0);
+  renameSync(lock, lock + ".done");
+  const registry = JSON.parse(readFileSync(f.manifest, "utf8"));
+  writeFileSync(f.manifest, JSON.stringify({ schema: "engram.qmd.global-migration.v1", registry, indexPath: "/wrong" }));
+  expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0);
+  writeFileSync(f.manifest, JSON.stringify(registry));
   const release = holdQmdIndexLease(f.base, f.index.key);
   try { expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0); } finally { release(); }
   expect(f.run().exitCode).toBe(0);
@@ -60,8 +68,17 @@ test("offline move keeps bytes, identity, generation debt and one lease for ever
   expect(statSync(f.marker).ino).toBe(statSync(f.slot).ino);
   expect((await f.dirty(1)).generation).toBe(2);
   expect((await f.dirty(0)).generation).toBe(3);
+  const backup = join(f.home, "provision.json");
+  const rollback = (targetExisted: boolean) => {
+    writeFileSync(backup, JSON.stringify({ schema: "engram.qmd.global-provision-backup.v1", index: "shared",
+      indexPath: f.index.path, targetExisted, status: "prepared", snapshot: null }));
+    return Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts/qmd-global-provision.ts"),
+      "--rollback", backup, "--confirm-index", "shared", "--recover-incomplete"], { env: f.env });
+  };
+  expect(rollback(false).stderr.toString()).toContain("Restore the external QMD queue");
   const second = holdQmdIndexLease(f.resolve(), f.index.key);
   try {
+    expect(rollback(true).stderr.toString()).toContain("maintenance lease held");
     expect(() => holdQmdIndexLease(f.resolve(), f.index.key)).toThrow();
     expect(f.run(f.external, "--restore-default", ...f.apply).exitCode).not.toBe(0);
   } finally { second(); }

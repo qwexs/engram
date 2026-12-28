@@ -122,6 +122,19 @@ export function resolveDomainFromEvent(
     (resolvedAgentId ? resolveWorkspaceByAgentId(resolvedAgentId) : null);
   if (!workspaceDir) return null;
 
+  // Account-scoped main DMs must never use the chat-only message lookup.
+  const direct = parseAccountDirectKey(sessionKey);
+  if (direct?.agentId === "main") {
+    const ctx = event.context ?? {};
+    const conversation = /^telegram:(-?\d+)(?::topic:\d+)?$/.exec(ctx.conversationId ?? "");
+    if ((ctx.sessionKey !== undefined && ctx.sessionKey !== sessionKey)
+      || [event.accountId, ctx.accountId, ctx.metadata?.accountId].some(id => id !== undefined && id !== direct.accountId)
+      || [ctx.chatId, ctx.senderId, ctx.metadata?.senderId, conversation?.[1]]
+        .some(id => id !== undefined && String(id) !== direct.chatId)) return null;
+    return resolveDomainFromRegistry({ chatId: direct.chatId, topicId: null,
+      allowedKinds, workspaceDir, sessionKey, resolvedAgentId });
+  }
+
   // For bootstrap events, chatId/topicId are not in event.context.
   // Parse them from the sessionKey.
   if (isBootstrap) {
@@ -418,7 +431,7 @@ function resolveDomainFromRegistry(input: RegistryLookupInput): ResolvedDomain |
     domainName,
     domainEntry,
     sessionKind,
-    sessionSegment,
+    sessionSegment: accountDirect?.agentId === "main" ? normalizeSessionSegment(sessionKey)! : sessionSegment,
     sessionLocation,
     chatId,
     absChatId,

@@ -323,6 +323,13 @@ test("main v6 opts in to two verified peers with one Worker and independent dail
     expect(resolveDeliveryScope({ ...identity, senderId: "43" })).toBeNull();
     expect(resolveDomainFromEvent({ type: "agent", action: "bootstrap", sessionKey: runtimeSessionKey,
       context: { workspaceDir: workspace } }, { kinds: ["peer-direct"] })?.domainName).toBe(["alpha", "beta"][i]);
+    const received = { type: "message", action: "received", sessionKey: runtimeSessionKey,
+      context: { workspaceDir: workspace, chatId: identity.senderId } };
+    expect(resolveDomainFromEvent(received)?.sessionSegment).toBe("telegram-default-direct-" + identity.senderId);
+    expect(resolveDomainFromEvent({ ...received, sessionKey: runtimeSessionKey.replace(":default:", ":other:") })).toBeNull();
+    expect(resolveDomainFromEvent({ ...received, context: { ...received.context, chatId: routes[1-i]!.match.peer.id } })).toBeNull();
+    expect(resolveDomainFromEvent({ ...received, type: "agent", action: "bootstrap",
+      context: { ...received.context, accountId: "other" } })).toBeNull();
     const sourceTurnId = "channel-user:v1:" + String(i+1).repeat(64);
     const admitted = new Date(Date.now() - 1200000);
     for (let retry = 0; retry < 2; retry++) ledger.admit({ sourceTurnId,

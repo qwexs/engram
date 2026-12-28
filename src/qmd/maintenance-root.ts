@@ -27,11 +27,28 @@ export function checkOutside(root: string, workspaces: string[]) {
   }
 }
 
+export function checkQueueDirectory(path: string) {
+  const dir = lstatSync(path);
+  if (realpathSync(path) !== path || !dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o022) !== 0)
+    throw contextError("Expected a canonical service-owned QMD directory without group or public write access.");
+  return dir;
+}
+
+export function checkQueueState(path: string) {
+  const file = lstatSync(path);
+  if (realpathSync(path) !== path || !file.isFile() || file.nlink !== 1 || file.uid !== process.getuid?.() || (file.mode & 0o022) !== 0)
+    throw contextError("Unsafe QMD maintenance state file.");
+}
+
 export function checkExternalRoot(root: string, workspaces: string[]) {
-  if (typeof root !== "string" || !isAbsolute(root) || resolve(root) !== root || realpathSync(root) !== root
-    || statSync(root).uid !== process.getuid?.() || !statSync(root).isDirectory() || (statSync(root).mode & 0o022) !== 0)
+  if (typeof root !== "string" || !isAbsolute(root) || resolve(root) !== root || (checkQueueDirectory(root).mode & 0o077) !== 0)
     throw contextError("Expected a private canonical absolute QMD maintenance directory.");
   checkOutside(root, workspaces);
+}
+
+export function checkManifestIndex(doc: Record<string, unknown>, path: string) {
+  if (doc.schema === "engram.qmd.global-migration.v1" && doc.indexPath !== path)
+    throw contextError("Migration manifest does not identify this physical index.");
 }
 
 export function maintenanceLocation(index: Index, runtime?: Runtime) {
@@ -63,8 +80,9 @@ export function maintenanceRoot(index: Index, workspaces: string[], runtime?: Ru
   const root = binding.stateRoot;
   checkExternalRoot(root, workspaces);
   const paths = qmdMaintenancePaths(root, index.key);
-  if (realpathSync(paths.state) !== paths.state || !lstatSync(paths.state).isFile()
-    || [paths.stateMutex, paths.lease, paths.leaseMetadata, paths.leaseRecovery].some(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()))
+  checkQueueDirectory(paths.directory);
+  checkQueueState(paths.state);
+  if ([paths.stateMutex, paths.lease, paths.leaseMetadata, paths.leaseRecovery].some(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()))
     throw contextError("Unsafe QMD maintenance queue.");
   readQmdMaintenanceState(root, index.key);
   return root;

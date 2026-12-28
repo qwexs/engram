@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveQmdContext } from "../src/qmd/context.ts";
 import { auditQmdGlobalRegistry } from "../src/qmd/global-registry.ts";
-import { checkExternalRoot, maintenanceLocation, maintenanceRoot, ROOT_SCHEMA } from "../src/qmd/maintenance-root.ts";
+import { checkExternalRoot, checkManifestIndex, checkQueueDirectory, checkQueueState, maintenanceLocation, maintenanceRoot, ROOT_SCHEMA } from "../src/qmd/maintenance-root.ts";
 import { qmdMaintenancePaths, readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 
 const { values, tokens } = parseArgs({ tokens: true, options: {
@@ -29,11 +29,10 @@ function move() {
   const external = values["state-root"];
   if (!values.workspace || !values.manifest || !external) throw Error("Workspace, registry and external state-root required");
   const doc = JSON.parse(readFileSync(values.manifest, "utf8"));
-  const registry = doc.registry ?? doc;
+  const registry = doc.schema === "engram.qmd.global-migration.v1" ? doc.registry : doc;
   const ctx = resolveQmdContext({ value: values.workspace, source: "explicit" });
   const index = ctx.physicalIndex;
-  if (doc.registry && (doc.schema !== "engram.qmd.global-migration.v1" || doc.indexPath !== index.path))
-    throw Error("Migration manifest does not identify this physical index");
+  checkManifestIndex(doc, index.path);
   if (lstatSync(index.path + ".engram-provision.lock", { throwIfNoEntry: false }))
     throw Error("Provisioning lock present");
   if (!auditQmdGlobalRegistry(registry).ok || ctx.selector.kind !== "named" || ctx.selector.name !== registry.index.name
@@ -46,7 +45,9 @@ function move() {
   const restore = values["restore-default"];
   const from = restore ? external : base;
   const to = restore ? base : external;
-  if (maintenanceRoot(index, workspaces) !== from || realpathSync(base) !== base || base === external)
+  checkQueueDirectory(base);
+  checkQueueDirectory(dirname(marker));
+  if (maintenanceRoot(index, workspaces) !== from || base === external)
     throw Error("Source root mismatch");
   const source = qmdMaintenancePaths(from, index.key);
   const target = qmdMaintenancePaths(to, index.key);
@@ -55,11 +56,12 @@ function move() {
     throw Error("Queue and physical index must be on one filesystem");
   if (!restore && lstatSync(target.directory, { throwIfNoEntry: false })) throw Error("Destination already exists");
   function idle(directory: string) {
-    if (realpathSync(directory) !== directory || readdirSync(directory).join() !== "state.json")
+    checkQueueDirectory(directory);
+    if (readdirSync(directory).join() !== "state.json")
       throw Error("Queue not idle or missing state. Drain writers and leases first");
   }
   idle(source.directory);
-  if (!lstatSync(source.state).isFile() || lstatSync(source.state).nlink !== 1) throw Error("Unsafe state file");
+  checkQueueState(source.state);
   const state = readQmdMaintenanceState(from, index.key);
   if (![state.updateCompletedGeneration, state.embedCompletedGeneration].every(
     value => Number.isSafeInteger(value) && value >= 0 && value <= state.generation))

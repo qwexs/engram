@@ -7,7 +7,7 @@ import { resolveQmdContext } from "../src/qmd/context.ts";
 import { auditQmdGlobalRegistry, type QmdGlobalRegistry } from "../src/qmd/global-registry.ts";
 import { reconcileIndexHandoffs } from "../src/qmd/index-provenance.ts";
 import { resolveWorkspaceQmdMaintenanceMode, markGlobalQmdBackfill, markGlobalQmdInitialSync, runGlobalQmdMaintenance } from "../src/qmd/maintenance-adapter.ts";
-import { confirmedMaintenanceRoot } from "../src/qmd/maintenance-root.ts";
+import { checkManifestIndex, confirmedMaintenanceRoot } from "../src/qmd/maintenance-root.ts";
 import { readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 import { boundedMaintenanceEmbed } from "../src/qmd/maintenance-embed-batch.ts";
 
@@ -37,8 +37,9 @@ function required(options: Options, key: string): string {
   return value;
 }
 
-function readRegistry(path: string): QmdGlobalRegistry {
+function readRegistry(path: string, indexPath: string): QmdGlobalRegistry {
   const parsed = JSON.parse(readFileSync(resolve(path), "utf8")) as Record<string, unknown>;
+  checkManifestIndex(parsed, indexPath);
   const registry = parsed.schema === "engram.qmd.global-registry.v1"
     ? parsed as unknown as QmdGlobalRegistry
     : parsed.registry as QmdGlobalRegistry;
@@ -81,7 +82,6 @@ that subset vector-dirty before the pass. --initial-sync requires an explicit
 }
 
 try {
-  const registry = readRegistry(required(options, "manifest"));
   const timeoutRaw = options["timeout-ms"];
   const timeoutMs = typeof timeoutRaw === "string" ? Number(timeoutRaw) : undefined;
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
@@ -94,11 +94,12 @@ try {
     throw new Error("--collections is required for initial maintenance flags");
   }
   const workspace = required(options, "workspace");
+  const context = resolveQmdContext({ value: workspace, source: "explicit" });
+  const registry = readRegistry(required(options, "manifest"), context.physicalIndex.path);
   const collections = (options["initial-backfill"] || options["initial-sync"] || options["allow-partial-dirty-scope"])
     ? selectedCollections({ ...options, collections: required(options, "collections") }, registry)
     : selectedCollections(options, registry);
   const trustedCollections = registry.collections.map((entry) => entry.name);
-  const context = resolveQmdContext({ value: workspace, source: "explicit" });
   const stateRoot = confirmedMaintenanceRoot(context.physicalIndex,
     [workspace, ...registry.workspaces.map(w => w.path)],
     options["state-root"] === undefined ? undefined : required(options, "state-root"));

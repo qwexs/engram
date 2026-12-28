@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveQmdContext } from "./context.ts";
@@ -55,7 +55,18 @@ test("offline move keeps bytes, identity, generation debt and one lease for ever
   const registry = JSON.parse(readFileSync(f.manifest, "utf8"));
   writeFileSync(f.manifest, JSON.stringify({ schema: "engram.qmd.global-migration.v1", registry, indexPath: "/wrong" }));
   expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0);
+  for (const [script, ...extra] of [["qmd-maintenance-coordinator.ts"], ["install-qmd-maintenance-cron.js", "--dry-run"]]) {
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../scripts", script!),
+      "--workspace", f.workspace, "--manifest", f.manifest, ...extra], { env: f.env });
+    expect(result.stderr.toString()).toContain("does not identify this physical index");
+  }
   writeFileSync(f.manifest, JSON.stringify(registry));
+  for (const path of [f.external, origin.directory, origin.state]) {
+    const mode = statSync(path).mode;
+    chmodSync(path, mode | 0o022);
+    expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0);
+    chmodSync(path, mode);
+  }
   const release = holdQmdIndexLease(f.base, f.index.key);
   try { expect(f.run(f.external, ...f.apply).exitCode).not.toBe(0); } finally { release(); }
   expect(f.run().exitCode).toBe(0);

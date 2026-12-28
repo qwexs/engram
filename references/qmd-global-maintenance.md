@@ -241,6 +241,10 @@ does not merge queues or invent a missing generation zero.
 
 1. Identify the complete approved registry and one owner for the physical
    index. Check the canonical path and key against the current coordinator.
+   A migration wrapper must pin the same canonical `indexPath`. Verify service
+   ownership and no group or public write access on the queue, state file,
+   default root and database directory. Clear any provisioning lock using
+   the normal provisioner recovery protocol first.
    Provision an empty, service-owned directory (0700) outside **every**
    registered workspace. Use an absolute, symlink-free path on the same local
    filesystem as the default queue and database with hard link support.
@@ -287,7 +291,7 @@ does not merge queues or invent a missing generation zero.
 
 Rollback uses the latest queue including intervening debt. Pause writers again,
 disable any dependent rollout first, repeat the backup and idle checks and run
-these commands before reverting code. A default under a workspace will again
+these commands before reverting code or rolling back creation of the index. A default under a workspace will again
 reject dirty marks from it. Do not restart those writers there.
 
 ```bash

@@ -7,7 +7,7 @@ import { resolveQmdContext } from "../src/qmd/context.ts";
 import { auditQmdGlobalRegistry, type QmdGlobalRegistry } from "../src/qmd/global-registry.ts";
 import { reconcileIndexHandoffs } from "../src/qmd/index-provenance.ts";
 import { resolveWorkspaceQmdMaintenanceMode, markGlobalQmdBackfill, markGlobalQmdInitialSync, runGlobalQmdMaintenance } from "../src/qmd/maintenance-adapter.ts";
-import { resolveQmdMaintenanceStateRoot } from "../src/qmd/maintenance-integration.ts";
+import { confirmedMaintenanceRoot } from "../src/qmd/maintenance-root.ts";
 import { readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 import { boundedMaintenanceEmbed } from "../src/qmd/maintenance-embed-batch.ts";
 
@@ -19,6 +19,7 @@ function parseArgs(argv: string[]): Options {
     const token = argv[index]!;
     if (!token.startsWith("--")) throw new Error(`unexpected argument: ${token}`);
     const key = token.slice(2);
+    if (key === "state-root" && key in options) throw Error("duplicate --state-root");
     const next = argv[index + 1];
     if (next && !next.startsWith("--")) {
       options[key] = next;
@@ -94,7 +95,10 @@ try {
     ? selectedCollections({ ...options, collections: required(options, "collections") }, registry)
     : selectedCollections(options, registry);
   const trustedCollections = registry.collections.map((entry) => entry.name);
-  const stateRoot = typeof options["state-root"] === "string" ? resolve(options["state-root"]) : undefined;
+  const context = resolveQmdContext({ value: workspace, source: "explicit" });
+  const stateRoot = confirmedMaintenanceRoot(context.physicalIndex,
+    [workspace, ...registry.workspaces.map(w => w.path)],
+    options["state-root"] === undefined ? undefined : required(options, "state-root"));
   const initialSync = options["initial-sync"]
     ? await markGlobalQmdInitialSync({
       workspace, collections, expectedIndex: registry.index.name, trustedCollections, stateRoot,
@@ -106,12 +110,11 @@ try {
     })
     : undefined;
   const embedBatch = options["embed-max-docs-per-batch"] === undefined ? 1 : Number(options["embed-max-docs-per-batch"]);
-  const context = resolveQmdContext({ value: workspace, source: "explicit" });
   if (context.selector.kind !== "named" || context.selector.name !== registry.index.name) {
     throw Error("Coordinator registry index mismatch");
   }
   if (resolveWorkspaceQmdMaintenanceMode(workspace) !== "coordinated") throw Error("Expected coordinated maintenance");
-  const daily = await recoverDaily(registry, context.physicalIndex.key, stateRoot ?? resolveQmdMaintenanceStateRoot());
+  const daily = await recoverDaily(registry, context.physicalIndex.key, stateRoot);
   const result = await runGlobalQmdMaintenance({
     workspace,
     collections,
@@ -123,7 +126,7 @@ try {
     execute: sdkRoute(context) ? (await import("../qmd-sdk/runtime.ts")).writer(registry) : boundedMaintenanceEmbed(embedBatch),
   });
   const maintenanceState = readQmdMaintenanceState(
-    stateRoot ?? resolveQmdMaintenanceStateRoot(),
+    stateRoot,
     context.physicalIndex.key,
   );
   const completedMaintenanceGeneration = Math.min(
@@ -148,7 +151,7 @@ try {
     };
   });
   const status = daily.failures.length && result.status !== "error" ? "partial" : result.status;
-  console.log(JSON.stringify({ ...result, status, daily, provenance, ...(backfill ? { backfill } : {}), ...(initialSync ? { initialSync } : {}) }));
+  console.log(JSON.stringify({ ...result, status, stateRoot, daily, provenance, ...(backfill ? { backfill } : {}), ...(initialSync ? { initialSync } : {}) }));
   const provenanceFailed = provenance.some((entry) => entry.failed > 0);
   // Allow large structured reports redirected to a file to flush before exit.
   process.exitCode = result.status === "error" || status === "partial" || provenanceFailed ? 1 : 0;

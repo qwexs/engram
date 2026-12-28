@@ -13,6 +13,8 @@ import {
   DailyNoteCanaryApplicator,
   type DailyNoteCanaryPolicy,
 } from "../src/memory-observation/daily-note-applicator.ts";
+import { fixtureKey, useTestQueue } from "../src/qmd/maintenance-fixture.ts";
+import { resolveQmdMaintenanceStateRoot } from "../src/qmd/maintenance-root.ts";
 import { qmdMaintenancePaths } from "../src/qmd/maintenance.ts";
 import {
   deriveObservationId,
@@ -43,6 +45,7 @@ import {
 import type { RecallExactScope } from "../src/qmd/recall-evaluator-contracts.ts";
 
 const roots: string[] = [];
+useTestQueue();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 const runtimeSessionKey = "agent:main:telegram:direct:100000001";
@@ -207,6 +210,7 @@ function frameDraft(): RecallCaptureFrameDraft {
 
 async function fixture(): Promise<{ root: string; frame: RecallCaptureFrame }> {
   const root = workspace();
+  writeJson(join(root, "engram.json"), { qmd: { index: "sample-global", collection: "main-direct-memory" } });
   writeJson(join(root, "memory-state", "memory-observation", "projection.json"), projection());
   const ledgerRoot = join(root, "memory-state", "memory-observation", "v1");
 
@@ -345,8 +349,8 @@ async function fixture(): Promise<{ root: string; frame: RecallCaptureFrame }> {
     workspace: root,
     resolveActivePolicy: () => policy,
     dirtyMarker: async (input) => {
-      const indexKey = "a".repeat(64);
-      const stateRoot = join(root, "qmd-maintenance");
+      const indexKey = fixtureKey(root);
+      const stateRoot = resolveQmdMaintenanceStateRoot();
       const markedAt = "2026-08-29T09:49:00.000Z";
       const statePath = qmdMaintenancePaths(stateRoot, indexKey).state;
       mkdirSync(dirname(statePath), { recursive: true });

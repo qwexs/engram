@@ -8,6 +8,7 @@ import { RUNTIME_POLICY, RUNTIME_AUTHORITY, RUNTIME_REGISTRY } from "../src/memo
 import { memoryObservationBinding, resolveMemoryObservationProjection } from "../src/memory-observation/projection.ts";
 import { resolveDeliveryScope } from "../src/context-delivery/contracts.ts";
 import { resolveDomainFromEvent } from "../hooks/_lib/domain-resolve.ts";
+import { markQmdDirty, readQmdMaintenanceState } from "../src/qmd/maintenance.ts";
 import { enrollSession } from "../src/memory-observation/enroll-session.ts";
 
 const repository = resolve(import.meta.dir, ".."), roots: string[] = [];
@@ -245,7 +246,7 @@ test("add one group to v2 exact main without widening the owner or replacing the
   }
 });
 
-test("main v6 opts in to two verified peers with one Worker and independent daily receipts", async () => {
+for (const moved of [false, true]) test("main v6 opts in to two verified peers with one Worker and independent daily receipts, moved=" + moved, async () => {
   const { workspace, env, run } = await hostFixture();
   const file = (name: string) => join(workspace, name);
   const read = (name: string) => JSON.parse(readFileSync(file(name), "utf8"));
@@ -267,7 +268,9 @@ test("main v6 opts in to two verified peers with one Worker and independent dail
   const names = cols.map(c => c.name);
   const config = { workspace: { id: "main" }, qmd: { index: "lab", collections: names, maintenance: { mode: "coordinated" } } };
   put(file("engram.json"), config);
-  put(file("cache/qmd/lab.sqlite"), {});
+  const indexPath = file("cache/qmd/lab.sqlite");
+  mkdirSync(dirname(indexPath), { recursive: true });
+  writeFileSync(indexPath, "");
   const snapshot = (name: string, collections: typeof cols) => put(file(name), {
     schema: "engram.qmd.global-registry.v1", index: { name: "lab" }, collections,
     workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: collections.map(c => c.name) }],
@@ -310,7 +313,17 @@ test("main v6 opts in to two verified peers with one Worker and independent dail
       maxBytes: 67108864, maxQueueAgeMs: 168 * 3600000, maxAttempts: 2, claimTtlMs: 300000, maxInferenceCalls: 0 } });
   const stateDir = mkdtempSync(join(tmpdir(), "engram-peer-state-"));
   roots.push(stateDir);
-  env.OPENCLAW_STATE_DIR = stateDir;
+  env.OPENCLAW_STATE_DIR = moved ? file(".openclaw") : stateDir;
+  const key = createHash("sha256").update(indexPath).digest("hex");
+  if (moved) {
+    await markQmdDirty(join(env.OPENCLAW_STATE_DIR, "engram/qmd-maintenance"), {
+      indexKey: key, collections: ["notes-2"], reason: "pending-before-move",
+    });
+    const move = Bun.spawnSync([process.execPath, join(repository, "scripts/qmd-maintenance-root.ts"),
+      "--workspace", workspace, "--manifest", file("new.json"), "--state-root", stateDir,
+      "--apply", "--ack-quiescent"], { env });
+    expect(success(move).generation).toBe(1);
+  }
   const words = ["Amberquartz", "Indigocedar"];
   for (const [i, runtimeSessionKey] of keys.entries()) {
     const { scopeId, scopeClass, requireOwner } = memoryObservationBinding(active, runtimeSessionKey)!;
@@ -355,7 +368,18 @@ test("main v6 opts in to two verified peers with one Worker and independent dail
   }
   // The SDK is installed separately. Use its real CLI and no model downloads.
   const cli = join(repository, "qmd-sdk/node_modules/.bin/qmd");
-  if (existsSync(cli)) {
+  if (moved) {
+    expect(readQmdMaintenanceState(stateDir, key)).toMatchObject({ generation: 3,
+      dirty: { collections: ["notes-2", "notes-3"] } });
+    if (!existsSync(cli)) return;
+    const sdk = Bun.spawnSync([process.execPath, join(repository, "qmd-sdk/peer-maintenance.fixture.ts"), workspace], { env });
+    expect(success(sdk).completed).toBe(3);
+    const scheduled = Bun.spawnSync([process.execPath, join(repository, "scripts/qmd-maintenance-coordinator.ts"),
+      "--workspace", workspace, "--manifest", file("new.json")], { env });
+    expect(success(scheduled)).toMatchObject({ stateRoot: stateDir, status: "clean", currentGeneration: 3 });
+    expect(readQmdMaintenanceState(stateDir, key)).toMatchObject({ updateCompletedGeneration: 3, embedCompletedGeneration: 3 });
+    expect(readdirSync(file(state + "qmd/index-generations"))).toHaveLength(2);
+  } else if (existsSync(cli)) {
     const qmd = (...args: string[]) => Bun.spawnSync([cli, "--index", "peer-check", ...args], {
       env: { ...env, HOME: stateDir, QMD_CONFIG_DIR: join(stateDir, "config"), QMD_AUTO_UPDATE: "0" },
     });

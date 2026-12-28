@@ -14,13 +14,16 @@ import {
   storeIndexHandoff,
   syntheticIndexContext,
 } from "./index-provenance.ts";
+import { fixtureKey, useTestQueue } from "./maintenance-fixture.ts";
+import { resolveQmdMaintenanceStateRoot } from "./maintenance-root.ts";
 
 const roots: string[] = [];
+useTestQueue();
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
 
 function workspace(): string {
   const root = mkdtempSync(join(tmpdir(), "engram-index-provenance-"));
-  writeFileSync(join(root, "engram.json"), JSON.stringify({ workspace: { id: "main" } }));
+  writeFileSync(join(root, "engram.json"), JSON.stringify({ workspace: { id: "main" }, qmd: { index: "sample-global", collection: "main-direct-memory" } }));
   roots.push(root);
   return root;
 }
@@ -75,8 +78,8 @@ function receipt(root: string, suffix = "one"): MemoryApplyReceiptV1 {
 }
 
 function dirty(root: string, apply: MemoryApplyReceiptV1, generation = 1) {
-  const indexKey = "f".repeat(64);
-  const stateRoot = join(root, "qmd-maintenance");
+  const indexKey = fixtureKey(root);
+  const stateRoot = resolveQmdMaintenanceStateRoot();
   const markedAt = "2026-09-06T00:00:01.500Z";
   const reason = `memory-observation:index-handoff:${apply.receiptId}`;
   const statePath = qmdMaintenancePaths(stateRoot, indexKey).state;
@@ -125,7 +128,7 @@ describe("memory observation QMD index provenance", () => {
     const handoff = storeIndexHandoff({ workspace: root, applyReceipt: apply, dirtyMark: dirty(root, apply), recordedAt: "2026-09-06T00:00:02.000Z" });
     expect(storeIndexHandoff({ workspace: root, applyReceipt: apply, dirtyMark: dirty(root, apply), recordedAt: "2026-09-06T00:09:00.000Z" })).toEqual(handoff);
     const indexPath = createIndex(root, readFileSync(join(root, "memory", "agent-main", "telegram-direct-100000001", "2026-09-06.md"), "utf8"));
-    const context = syntheticIndexContext(root, indexPath, "f".repeat(64));
+    const context = syntheticIndexContext(root, indexPath, fixtureKey(root));
 
     expect(recordCanonicalIndexed({ workspace: root, handoff, context, completedMaintenanceGeneration: 0 }).status).toBe("deferred");
     const indexed = recordCanonicalIndexed({ workspace: root, handoff, context, completedMaintenanceGeneration: 1, completedAt: "2026-09-06T00:02:00.000Z" });
@@ -155,7 +158,7 @@ describe("memory observation QMD index provenance", () => {
     const indexPath = createIndex(root, readFileSync(join(root, "memory", "agent-main", "telegram-direct-100000001", "2026-09-06.md"), "utf8").replace("Indexed event valid.", "Stale event."));
     const result = reconcileIndexHandoffs({
       workspace: root,
-      context: syntheticIndexContext(root, indexPath, "f".repeat(64)),
+      context: syntheticIndexContext(root, indexPath, fixtureKey(root)),
       completedMaintenanceGeneration: 1,
       completedAt: "2026-09-06T00:02:00.000Z",
     });
@@ -173,7 +176,7 @@ describe("memory observation QMD index provenance", () => {
     writeFileSync(receiptPath, `${JSON.stringify(apply, null, 2)}\n`);
     const fabricated = { ...dirty(root, apply), stateRoot: join(root, "missing-state") };
     expect(() => storeIndexHandoff({ workspace: root, applyReceipt: apply, dirtyMark: fabricated }))
-      .toThrow("dirty generation is absent");
+      .toThrow("state-root conflicts");
   });
 
   test("accepts a same-root physical-index rotation only after exact read-back", () => {
@@ -223,7 +226,7 @@ describe("memory observation QMD index provenance", () => {
     recordCanonicalIndexed({
       workspace: root,
       handoff,
-      context: syntheticIndexContext(root, indexPath, "f".repeat(64)),
+      context: syntheticIndexContext(root, indexPath, fixtureKey(root)),
       completedMaintenanceGeneration: 1,
       completedAt: "2026-01-01T00:01:00.000Z",
     });
@@ -249,7 +252,7 @@ describe("memory observation QMD index provenance", () => {
     recordCanonicalIndexed({
       workspace: root,
       handoff,
-      context: syntheticIndexContext(root, indexPath, "f".repeat(64)),
+      context: syntheticIndexContext(root, indexPath, fixtureKey(root)),
       completedMaintenanceGeneration: 1,
       completedAt: "2026-06-30T00:00:00.000Z",
     });

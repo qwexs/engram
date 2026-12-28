@@ -52,13 +52,13 @@ describe("qmd maintenance coordinator cli", () => {
     mkdirSync(handoffs, { recursive: true });
     writeFileSync(join(handoffs, `${"0".repeat(64)}.json`), "{broken\n");
     const cache = join(base, "cache");
-    const stateRoot = join(base, "maintenance");
+    const stateRoot = join(base, "maintenance", "engram/qmd-maintenance");
     const run = spawnSync("bun", [
       script,
       "--manifest", man,
       "--workspace", base,
       "--state-root", stateRoot,
-    ], { encoding: "utf8", env: { ...process.env, XDG_CACHE_HOME: cache } });
+    ], { encoding: "utf8", env: { ...process.env, XDG_CACHE_HOME: cache, OPENCLAW_STATE_DIR: join(base, "maintenance") } });
     expect(run.status).toBe(1);
     const output = JSON.parse(run.stdout);
     expect(output.status).toBe("clean");

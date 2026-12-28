@@ -5,6 +5,9 @@ import { parseArgs, isDeepStrictEqual } from "node:util";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { resolveNamedQmdIndexPath } from "../src/qmd/context.ts";
+import { maintenanceRoot } from "../src/qmd/maintenance-root.ts";
 import { buildQmdMaintenancePayload, QMD_SCHEDULER_KEY } from "./_lib/qmd-scheduler.js";
 
 const { values: args } = parseArgs({
@@ -84,6 +87,11 @@ try {
       : null;
   if (registry?.schema !== "engram.qmd.global-registry.v1") {
     fail("--manifest must be an engram.qmd.global-registry.v1 document or an engram.qmd.global-migration.v1 wrapper");
+  }
+  if (args.action !== "uninstall") {
+    const path = resolveNamedQmdIndexPath(registry.index.name);
+    maintenanceRoot({ path, key: createHash("sha256").update(path).digest("hex") },
+      [workspace, ...registry.workspaces.map(w => w.path)]);
   }
 } catch (error) {
   if (error?.message?.startsWith("--manifest must")) throw error;

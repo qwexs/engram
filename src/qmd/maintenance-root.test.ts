@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveQmdContext } from "./context.ts";
@@ -99,6 +99,19 @@ test("offline move keeps bytes, identity, generation debt and one lease for ever
   expect(f.resolve()).toBe(f.base);
   expect(readQmdMaintenanceState(f.base, f.index.key)).toMatchObject({ generation: 3,
     updateCompletedGeneration: 0, embedCompletedGeneration: 0, dirty: { collections: ["one", "two"] } });
+});
+
+test("a queue cannot be moved into itself, even when private", async () => {
+  const f = await fixture();
+  chmodSync(f.slot, 0o700);
+  const state = qmdMaintenancePaths(f.base, f.index.key).state;
+  const bytes = readFileSync(state);
+  for (const args of [[], f.apply]) {
+    expect(f.run(f.slot, ...args).exitCode).not.toBe(0);
+    expect(existsSync(f.marker)).toBe(false);
+    expect(readFileSync(state)).toEqual(bytes);
+  }
+  expect((await f.dirty(0)).generation).toBe(2);
 });
 
 test("invalid roots, symlinks, a competing CLI root and missing route or state never create a second queue", async () => {

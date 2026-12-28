@@ -2,7 +2,7 @@
 /** Offline, same-filesystem move of one initialized queue. No SQLite or cron writes. */
 import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveQmdContext } from "../src/qmd/context.ts";
 import { auditQmdGlobalRegistry } from "../src/qmd/global-registry.ts";
@@ -47,7 +47,9 @@ function move() {
   const to = restore ? base : external;
   checkQueueDirectory(base);
   checkQueueDirectory(dirname(marker));
-  if (maintenanceRoot(index, workspaces) !== from || base === external)
+  if (base === external || external.startsWith(base + sep) || base.startsWith(external + sep))
+    throw Error("QMD maintenance roots must not overlap");
+  if (maintenanceRoot(index, workspaces) !== from)
     throw Error("Source root mismatch");
   const source = qmdMaintenancePaths(from, index.key);
   const target = qmdMaintenancePaths(to, index.key);

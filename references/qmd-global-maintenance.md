@@ -246,7 +246,7 @@ does not merge queues or invent a missing generation zero.
    default root and database directory. Clear any provisioning lock using
    the normal provisioner recovery protocol first.
    Provision an empty, service-owned directory (0700) outside **every**
-   registered workspace. Use an absolute, symlink-free path on the same local
+   registered workspace and disjoint from the default queue root. Use an absolute, symlink-free path on the same local
    filesystem as the default queue and database with hard link support.
    An initialized queue is required. For a new installation finish the
    approved initial sync first. Never initialize over missing or ambiguous state.

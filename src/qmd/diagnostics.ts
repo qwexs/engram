@@ -1,3 +1,4 @@
+import { maintenanceRoot, resolveQmdMaintenanceStateRoot } from "./maintenance-root.ts";
 import { sdkRoute } from "./upstream-route.ts";
 import { resolve } from "node:path";
 import {
@@ -44,7 +45,7 @@ export type QmdStatusData = {
 };
 
 export type QmdDoctorCheck = {
-  id: "context" | "ownership" | "physical-index" | "capabilities";
+  id: "maintenance-root" | "context" | "ownership" | "physical-index" | "capabilities";
   status: "pass" | "warn" | "fail";
   message: string;
   errorCode?: CliError["code"];
@@ -229,6 +230,12 @@ export async function inspectQmdDoctor(
     },
   ];
 
+  try {
+    const root = maintenanceRoot(context.physicalIndex, [context.workspace]);
+    if (root !== resolveQmdMaintenanceStateRoot()) checks.push({ id: "maintenance-root", status: "pass", message: "External QMD maintenance root: " + root });
+  } catch (error) {
+    checks.push({ id: "maintenance-root", status: "fail", message: String(error) });
+  }
   let status: QmdStatusData | undefined;
   try {
     status = await inspectQmdStatus(context, options);

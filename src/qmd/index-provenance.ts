@@ -17,6 +17,8 @@ import { Database } from "bun:sqlite";
 import type { MemoryApplyReceiptV1 } from "../memory-observation/daily-note-applicator.ts";
 import { deriveTraceEventId, sha256, type Digest, type JsonValue, type ObservationScope, type ProducerRef, type TraceEventV1 } from "../memory-observation/ledger.ts";
 import type { WorkspaceDirtyMarkResult } from "./maintenance-integration.ts";
+import { resolveQmdContext } from "./context.ts";
+import { confirmedMaintenanceRoot } from "./maintenance-root.ts";
 import { readQmdMaintenanceState } from "./maintenance.ts";
 import type { QmdContext } from "./types.ts";
 
@@ -222,7 +224,10 @@ function verifyDirtyPredecessor(
     || dirty.reason !== expectedReason || !dirty.markedAt || !validInstant(dirty.markedAt)) {
     fail("DIRTY_MARK_INVALID", "index handoff requires one exact durable dirty mark");
   }
-  const state = readQmdMaintenanceState(dirty.stateRoot, dirty.indexKey);
+  const { physicalIndex } = resolveQmdContext({ value: workspace, source: "explicit" });
+  if (physicalIndex.key !== dirty.indexKey) fail("DIRTY_MARK_INVALID", "physical index changed");
+  const root = confirmedMaintenanceRoot(physicalIndex, [workspace], dirty.stateRoot);
+  const state = readQmdMaintenanceState(root, physicalIndex.key);
   const durableReason = state.dirty.reasons.find((entry) => entry.generation === dirty.generation && entry.reason === expectedReason);
   if (state.indexKey !== dirty.indexKey || state.generation < dirty.generation
     || !state.dirty.collections.includes(dirty.collections[0]!)

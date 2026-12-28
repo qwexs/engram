@@ -236,13 +236,21 @@ function indexedFixture(topic=false,staticBinding=false){
  if(!staticBinding)f.receipt.qmdBinding=resolved;f.receipt.policyDigest=policy.policyDigest;put(f.receiptPath,f.receipt);put(f.aliasPath,f.receipt);
  for(const c of collections)db.query('INSERT INTO store_collections VALUES(?,?,?)').run(c.name,c.path,c.mask);
  const doc=readFileSync(f.notePath,'utf8'),documentHash=h(doc);db.query('INSERT INTO documents VALUES(?,?,?,?,?)').run('fixture-notes','2026-10-01.md',documentHash,1,f.receipt.completedAt);db.query('INSERT INTO content VALUES(?,?)').run(documentHash,doc);db.close();
- const stateRoot=join(f.workspace,'maintenance'),markedAt='2026-10-01T12:02:30.000Z',reason='memory-observation:index-handoff:'+f.receipt.receiptId;
+ const previousState=process.env.OPENCLAW_STATE_DIR;
+ try {
+ const stateDir=mkdtempSync(join(tmpdir(),'engram-proof-'));roots.push(stateDir);
+ process.env.OPENCLAW_STATE_DIR=stateDir;
+ const stateRoot=resolveQmdMaintenanceStateRoot(),markedAt='2026-10-01T12:02:30.000Z',reason='memory-observation:index-handoff:'+f.receipt.receiptId;
  const state={schema:'engram.qmd.maintenance-state.v1',indexKey:context.physicalIndex.key,generation:1,updateCompletedGeneration:0,embedCompletedGeneration:0,dirty:{bm25:true,vectors:true,collections:['fixture-notes'],reasons:[{generation:1,reason,markedAt}]},lastUpdateAt:null,lastEmbedAt:null,lastError:null};
  put(qmdMaintenancePaths(stateRoot,state.indexKey).state,state);
  const handoff=storeIndexHandoff({workspace:f.workspace,applyReceipt:f.receipt,dirtyMark:{schema:'engram.qmd.dirty-mark.v1',status:'marked',mode:'coordinated',workspace:f.workspace,indexKey:state.indexKey,generation:1,collections:['fixture-notes'],stateRoot,reason,markedAt},recordedAt:markedAt});
  const indexed=recordCanonicalIndexed({workspace:f.workspace,handoff,context,completedMaintenanceGeneration:1,allowedCollections:['fixture-notes'],completedAt:'2026-10-01T12:03:00.000Z'});
  expect(indexed.status).toBe('indexed');
  return {...f,context,indexPath,domainRoot};
+ } finally {
+  if(previousState===undefined) delete process.env.OPENCLAW_STATE_DIR;
+  else process.env.OPENCLAW_STATE_DIR=previousState;
+ }
 }
 test('pinned QMD consumer requires its actual verified index generation',()=>{const f=indexedFixture();expect(verifySourceEffectClosure(f.workspace,f.identityInput,f.now)).toMatchObject({closed:true,proof:{applicableEffects:[{indexGenerationId:expect.any(String)}]}});const handoff=readIndexHandoff(f.workspace,f.receipt.receiptId)!;const generation=sha256('qmd.index-generation.v1\0'+handoff.handoffId);unlinkSync(join(f.root,'qmd/index-generations',generation.slice(7)+'.json'));expect(verifySourceEffectClosure(f.workspace,f.identityInput,f.now).closed).toBe(false);});
 test('original static QMD handoff verifies without fabricating a resolved binding in its apply receipt',()=>{

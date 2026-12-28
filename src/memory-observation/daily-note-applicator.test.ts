@@ -26,8 +26,11 @@ import { readIndexHandoff } from "../qmd/index-provenance.ts";
 import { qmdMaintenancePaths } from "../qmd/maintenance.ts";
 import { memoryWorkerHealth } from "./worker-health.ts";
 import { memoryWorkerRunResult } from "./worker-run-result.ts";
+import { fixtureKey, useTestQueue } from "../qmd/maintenance-fixture.ts";
+import { resolveQmdMaintenanceStateRoot } from "../qmd/maintenance-root.ts";
 
 const roots: string[] = [];
+useTestQueue();
 const contractSchema = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "schemas", "memory-observation-contracts-v1.schema.json"), "utf8"));
 const ajv = new Ajv2020({ strict: true });
 addFormats(ajv);
@@ -38,6 +41,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 function workspace(): string {
   const value = mkdtempSync(join(tmpdir(), "daily-note-canary-"));
+  writeFileSync(join(value, "engram.json"), JSON.stringify({ qmd: { index: "sample-global", collection: "main-direct-memory" } }));
   roots.push(value);
   return value;
 }
@@ -158,8 +162,8 @@ function count(haystack: string, needle: string): number {
 }
 
 function marked(root: string, reason: string, collections = ["main-direct-memory"]): WorkspaceDirtyMarkResult {
-  const indexKey = "f".repeat(64);
-  const stateRoot = join(root, "qmd-maintenance");
+  const indexKey = fixtureKey(root);
+  const stateRoot = resolveQmdMaintenanceStateRoot();
   const markedAt = "2026-08-26T21:31:30.000Z";
   const statePath = qmdMaintenancePaths(stateRoot, indexKey).state;
   mkdirSync(dirname(statePath), { recursive: true });
@@ -645,7 +649,7 @@ describe("daily-note canary applicator", () => {
         if (!available) throw new Error("registry temporarily unavailable");
         return {
           collection: "main-direct-memory",
-          indexKey: "f".repeat(64),
+          indexKey: fixtureKey(root),
           indexName: "sample-global",
           canonicalRoot: join(root, "memory", "agent-main", "telegram-direct-100000001"),
           bindingDigest: sha256("resolved-binding"),
@@ -690,7 +694,7 @@ describe("daily-note canary applicator", () => {
       resolveActivePolicy: () => policy({ qmdBinding: descriptor }),
       qmdBindingResolver: () => {
         const collection = revision === 1 ? "main-direct-memory" : "main-direct-memory-v2";
-        const indexKey = "f".repeat(64);
+        const indexKey = fixtureKey(root);
         const indexName = "sample-global";
         const workspaceRegistryDigest = sha256(`workspace-registry-${revision}`);
         return {
@@ -751,7 +755,7 @@ describe("daily-note canary applicator", () => {
       qmdBindingResolver: () => {
         const canonicalRoot = revision === 1 ? originalRoot : join(root, "memory", "agent-main", "other-session");
         const collection = revision === 1 ? "main-direct-memory" : "other-memory";
-        const indexKey = "f".repeat(64);
+        const indexKey = fixtureKey(root);
         const indexName = "sample-global";
         const workspaceRegistryDigest = sha256(`workspace-registry-${revision}`);
         return {

@@ -15,7 +15,7 @@ import { groupDomainOf } from './group-bindings.ts';
 import { readableEvaluationPolicies, evaluationQuality, readModelTransition } from './model-transition.ts';
 import { readIndexHandoff, readIndexGeneration } from '../qmd/index-provenance.ts';
 import { resolveQmdContext } from '../qmd/context.ts';
-import { resolveQmdMaintenanceStateRoot } from '../qmd/maintenance-integration.ts';
+import { maintenanceRoot } from '../qmd/maintenance-root.ts';
 import { readQmdMaintenanceState } from '../qmd/maintenance.ts';
 import { qualityScopeEnabled, readableContextualDigests } from './quality-rollout.ts';
 import { buildContextualObservation } from './contextual-observation.ts';
@@ -176,7 +176,7 @@ function verifiedDomain(workspace:string,root:string,o:ReadableBatchObservation,
   const exact=registry.collections.filter((c:Row)=>authorized(c)&&resolve(c.path)===domainRoot);
   const aggregate=registry.collections.filter((c:Row)=>authorized(c)&&resolve(c.path)===join(workspace,'memory/domains'));
   requireProof(exact.length===1&&equal([...exact,...aggregate].map((c:Row)=>c.name).sort(),[...dirty.collections].sort()),'domain_applicable_collections_unverified');
-  const maintenance=readQmdMaintenanceState(resolveQmdMaintenanceStateRoot(),dirty.indexKey);
+  const maintenance=readQmdMaintenanceState(maintenanceRoot(context.physicalIndex,[workspace]),dirty.indexKey);
   requireProof(maintenance.updateCompletedGeneration>=dirty.generation&&maintenance.embedCompletedGeneration>=dirty.generation,'domain_index_generation_pending');
   let db:Database|undefined;
   try{

@@ -1,3 +1,4 @@
+import { useTestQueue } from "./maintenance-fixture.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -87,19 +88,18 @@ describe("workspace maintenance adapter", () => {
 });
 
 describe("global maintenance adapter", () => {
+  useTestQueue();
   test("requires coordinated mode and the expected named index", async () => {
     await expect(runGlobalQmdMaintenance({
       workspace: workspace("legacy"),
       collections: ["test-memory"],
       expectedIndex: "sample-global",
-      stateRoot: mkdtempSync(join(tmpdir(), "engram-maintenance-state-")),
     })).rejects.toThrow("mode=coordinated");
 
     await expect(runGlobalQmdMaintenance({
       workspace: workspace("coordinated", "other-global"),
       collections: ["test-memory"],
       expectedIndex: "sample-global",
-      stateRoot: mkdtempSync(join(tmpdir(), "engram-maintenance-state-")),
     })).rejects.toThrow("expected named QMD index");
   });
 
@@ -109,7 +109,6 @@ describe("global maintenance adapter", () => {
       workspace: workspace("coordinated"),
       collections: ["test-domains", "test-memory"],
       expectedIndex: "sample-global",
-      stateRoot: mkdtempSync(join(tmpdir(), "engram-maintenance-state-")),
       execute: async () => {
         calls += 1;
         throw new Error("clean state must not execute");
@@ -121,7 +120,7 @@ describe("global maintenance adapter", () => {
 
   test("marks an explicit initial-backfill batch vector-dirty without executing QMD", async () => {
     const root = workspace("coordinated");
-    const stateRoot = mkdtempSync(join(tmpdir(), "engram-maintenance-state-"));
+    const stateRoot = join(process.env.OPENCLAW_STATE_DIR!, "engram/qmd-maintenance");
     const state = await markGlobalQmdBackfill({
       workspace: root,
       collections: ["test-memory"],
@@ -133,7 +132,7 @@ describe("global maintenance adapter", () => {
 
   test("marks an explicit initial-sync batch bm25 and vectors dirty without executing QMD", async () => {
     const root = workspace("coordinated");
-    const stateRoot = mkdtempSync(join(tmpdir(), "engram-maintenance-state-"));
+    const stateRoot = join(process.env.OPENCLAW_STATE_DIR!, "engram/qmd-maintenance");
     const state = await markGlobalQmdInitialSync({
       workspace: root,
       collections: ["test-memory"],
@@ -145,7 +144,7 @@ describe("global maintenance adapter", () => {
 
   test("accepts a registry-scoped collection outside the coordinator workspace read scope", async () => {
     const root = workspace("coordinated");
-    const stateRoot = mkdtempSync(join(tmpdir(), "engram-maintenance-state-"));
+    const stateRoot = join(process.env.OPENCLAW_STATE_DIR!, "engram/qmd-maintenance");
     const state = await markGlobalQmdBackfill({
       workspace: root,
       collections: ["other-memory"],
@@ -162,7 +161,6 @@ describe("global maintenance adapter", () => {
       collections: ["foreign-memory"],
       trustedCollections: ["test-memory"],
       expectedIndex: "sample-global",
-      stateRoot: mkdtempSync(join(tmpdir(), "engram-maintenance-state-")),
     })).rejects.toThrow("trusted coordinator registry scope");
   });
 });

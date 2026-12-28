@@ -211,10 +211,10 @@ Writer integration is controlled per workspace:
   after raw workspace maintenance has been removed; it does not create an
   extra public QMD command.
 
-State lives under
+By default, state lives under
 `$OPENCLAW_STATE_DIR/engram/qmd-maintenance/<index-key-hash>/`, or under
 `~/.openclaw/engram/qmd-maintenance/` when the state-dir override is absent.
-It is outside indexed workspace content.
+Writers require it to be outside indexed workspace content.
 
 The first shadow call sites are:
 
@@ -227,6 +227,77 @@ owned by the writing workspace. State errors are logged and returned as a
 structured `error`, but are fail-open for the already completed content write.
 Legacy raw maintenance remains active only during shadow observation. The
 execution-cutover removes it before any config is switched to `coordinated`.
+
+## Optional external maintenance root
+
+Use this only for an existing named physical index whose normal queue is unsuitable,
+for example when the workspace is the service user's home. Without a binding,
+the default above is unchanged. There is no per-workspace setting or extra daemon.
+Keep the same service user, HOME, XDG cache, OpenClaw state, canonical database
+path and scheduler job. A coordinator `--state-root` now asserts the resolved
+path. It cannot select another queue. If an old ad hoc override was used,
+stop and reconcile its state and ownership before upgrading. This procedure
+does not merge queues or invent a missing generation zero.
+
+1. Identify the complete approved registry and one owner for the physical
+   index. Check the canonical path and key against the current coordinator.
+   A migration wrapper must pin the same canonical `indexPath`. Verify service
+   ownership and no group or public write access on the queue, state file,
+   default root and database directory. Clear any provisioning lock using
+   the normal provisioner recovery protocol first.
+   Provision an empty, service-owned directory (0700) outside **every**
+   registered workspace and disjoint from the default queue root. Use an absolute, symlink-free path on the same local
+   filesystem as the default queue and database with hard link support.
+   An initialized queue is required. For a new installation finish the
+   approved initial sync first. Never initialize over missing or ambiguous state.
+2. Stage the same Engram build for the Gateway plugin, hooks, Worker, maintenance
+   jobs, diagnostics and provisioner. Plan as the service user with normal job
+   environment and a private manifest. Example from the installed Engram directory
+   using Bash, with no writes by default.
+
+   ```bash
+   move=(bun scripts/qmd-maintenance-root.ts --workspace "$HOME" \
+     --manifest /etc/engram/qmd-registry.json --state-root /var/lib/engram/qmd-state)
+   "${move[@]}"
+   ```
+
+3. In an approved quiet window suspend the existing job and every writer
+   including in-flight hooks, Worker, Gateway and provisioners. Verify no active
+   or stale lease, recovery, mutex or pending handoff operation. Resolve stale
+   locks through normal recovery first. Outstanding **dirty generations** are
+   safe to move. Back up the existing queue, bindings, registry, canonical
+   receipts and deployment together with a consistent database backup including
+   WAL where applicable. Verify recovery and hard link preservation.
+   Recheck the plan, index key and generation/update/embed counters.
+
+   ```bash
+   "${move[@]}" --apply --ack-quiescent
+   ```
+
+4. The operator renames one hashed queue directory and verifies identical
+   state bytes. It leaves the physical index and receipts in place. One binding
+   has two hard links, `<canonical-db>.engram-maintenance.json` and the old
+   hashed queue slot. The latter blocks obsolete writers. Missing or conflicting
+   links, a missing moved queue and unsafe paths stop maintenance. Never edit,
+   copy, unlink or reset these files by hand. If interrupted, keep all writers
+   stopped and restore the verified matching snapshot before proceeding.
+5. Run the reverse **plan** below for readback. Check the path in QMD doctor,
+   then resume only the upgraded processes and the same scheduled command.
+   Verify a bounded write increments the selected queue, the coordinator report
+   shows its `stateRoot` and matching key, both completion counters catch up,
+   and canonical receipts and scoped lexical and vector reads agree. Confirm
+   another clean pass without a full embed. Check watchdog after a fresh report.
+   No new index, force embed, installer rerun or second cron is required.
+
+Rollback uses the latest queue including intervening debt. Pause writers again,
+disable any dependent rollout first, repeat the backup and idle checks and run
+these commands before reverting code or rolling back creation of the index. A default under a workspace will again
+reject dirty marks from it. Do not restart those writers there.
+
+```bash
+"${move[@]}" --restore-default
+"${move[@]}" --restore-default --apply --ack-quiescent
+```
 
 ## Runtime ownership adapter
 

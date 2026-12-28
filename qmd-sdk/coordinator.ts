@@ -41,6 +41,8 @@ try {
   const sdk=store=await createStore({dbPath,config:{collections,models:{
     embed:transport.baseUrl+'#baai/bge-m3',embedOptions:{dimensions:1024,apiKeyEnv:'SYNTHETIC_BGE_TOKEN'}
   }}})
+  writeFileSync(dbPath+'.engram-sdk.json',JSON.stringify({schema:'engram.qmd.sdk.v1',name:'synthetic',
+    paused:false,path:dbPath}),{mode:0o600,flag:'wx'})
   const mark=()=>markQmdDirty(stateRoot,{indexKey,collections:names,reason:'synthetic'})
   let fail=true, race=false
   const binding=bindUpstream(context.physicalIndex,{

@@ -177,6 +177,10 @@ bun bin/engram --workspace /path/to/workspace \
 
 Публичных `engram qmd update/embed` и generic passthrough намеренно нет. Обслуживание индекса принадлежит coordinator.
 
+Если рабочая область включает каталог состояния OpenClaw, можно
+[перенести только очередь обслуживания одного индекса QMD](references/qmd-global-maintenance.md#optional-external-maintenance-root).
+Для остальных индексов путь по умолчанию сохраняется. Перенос выполняют в окно обслуживания до подключения новых источников.
+
 ### Heartbeat
 
 Heartbeat теперь детерминированный maintenance-runner. Он обслуживает locks, ротацию и watermarks daily notes, домены, валидацию и отчётность. Извлечение и автоматическое продвижение в KG отключены; обслуживание QMD может быть делегировано глобальному coordinator.

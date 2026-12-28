@@ -17,7 +17,7 @@ import { buildQmdInvocation } from "./invocation.ts";
 import { authorizeQmdInvocation } from "./policy.ts";
 import { resolveNamedQmdIndexPath, resolveQmdContext } from "./context.ts";
 import { holdQmdIndexLease } from "./maintenance.ts";
-import { resolveQmdMaintenanceStateRoot } from "./maintenance-integration.ts";
+import { maintenanceRoot, resolveQmdMaintenanceStateRoot } from "./maintenance-root.ts";
 import { sdkRoute } from "./upstream-route.ts";
 import { assertCurrentDecision, runQmdInvocation } from "./runner.ts";
 import type { QmdGlobalMigrationManifest } from "./global-migration.ts";
@@ -143,6 +143,7 @@ function targetContext(manifest: QmdGlobalMigrationManifest, runtime: QmdProvisi
 
 export function planQmdGlobalProvisioning(manifest: QmdGlobalMigrationManifest): QmdProvisionPlan {
   const indexPath = resolve(manifest.indexPath);
+  maintenanceRoot({ path: indexPath, key: createHash("sha256").update(indexPath).digest("hex") }, manifest.registry.workspaces.map(w => w.path));
   const registered = registeredCollections(indexPath);
   const declared = new Set(manifest.registry.collections.map((entry) => entry.name));
   const unmanaged = [...registered.keys()].filter((name) => !declared.has(name)).sort();
@@ -210,8 +211,12 @@ function resolveNamedTarget(target: string, name: string, resolvePath: typeof re
   return path;
 }
 
-function lockTarget(path: string) {
-  return holdQmdIndexLease(resolveQmdMaintenanceStateRoot(), createHash("sha256").update(path).digest("hex"));
+function lockTarget(path: string, removingIndex = false) {
+  const key = createHash("sha256").update(path).digest("hex");
+  const root = maintenanceRoot({ path, key }, []);
+  if (removingIndex && root !== resolveQmdMaintenanceStateRoot())
+    throw new Error("Restore the external QMD queue before removing its physical index");
+  return holdQmdIndexLease(root, key);
 }
 
 async function applyLocked(
@@ -333,7 +338,7 @@ export function rollbackQmdGlobalProvisioning(
     throw new Error("backup target does not match the confirmed named index");
   }
   const lockPath = `${backup.indexPath}.engram-provision.lock`;
-  const release = lockTarget(resolve(backup.indexPath));
+  const release = lockTarget(resolve(backup.indexPath), !backup.targetExisted);
   let lock: number | undefined;
   try {
     lock = openSync(lockPath, "wx", 0o600);

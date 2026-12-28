@@ -1,9 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { contextError } from "../cli/errors.ts";
 import { resolveQmdContext, type QmdContextRuntime } from "./context.ts";
 import { markQmdDirty, type QmdMaintenanceState } from "./maintenance.ts";
+
+import { checkOutside, maintenanceRoot } from "./maintenance-root.ts";
+export { resolveQmdMaintenanceStateRoot } from "./maintenance-root.ts";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -94,22 +97,6 @@ export function resolveQmdMaintenanceMode(config: UnknownRecord): QmdMaintenance
   return mode;
 }
 
-export function resolveQmdMaintenanceStateRoot(
-  runtime: Pick<QmdMaintenanceIntegrationRuntime, "env" | "homedir"> = defaultRuntime,
-): string {
-  const configured = runtime.env.OPENCLAW_STATE_DIR?.trim();
-  if (configured && !isAbsolute(configured)) {
-    throw contextError("OPENCLAW_STATE_DIR must be an absolute path.", {
-      field: "OPENCLAW_STATE_DIR",
-      value: configured,
-    });
-  }
-  const openclawState = configured
-    ? configured
-    : join(runtime.homedir(), ".openclaw");
-  return join(openclawState, "engram", "qmd-maintenance");
-}
-
 function primaryCollection(config: UnknownRecord): string | undefined {
   const qmd = isRecord(config.qmd) ? config.qmd : {};
   return typeof qmd.collection === "string" && qmd.collection.trim() !== ""
@@ -174,15 +161,8 @@ export async function markWorkspaceQmdDirty(
       });
     }
 
-    const stateRoot = resolveQmdMaintenanceStateRoot(runtime);
-    const relativeStateRoot = relative(context.workspace, stateRoot);
-    if (relativeStateRoot === "" || (!relativeStateRoot.startsWith("..") && !isAbsolute(relativeStateRoot))) {
-      throw contextError("QMD maintenance state must live outside indexed workspace content.", {
-        workspace: context.workspace,
-        stateRoot,
-      });
-    }
-
+    const stateRoot = maintenanceRoot(context.physicalIndex, [context.workspace], runtime);
+    checkOutside(stateRoot, [context.workspace]);
     const state: QmdMaintenanceState = await runtime.markDirty(
       stateRoot,
       {

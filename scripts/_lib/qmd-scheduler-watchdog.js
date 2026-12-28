@@ -2,6 +2,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { resolveQmdContext } from "../../src/qmd/context.ts";
+import { maintenanceRoot, resolveQmdMaintenanceStateRoot } from "../../src/qmd/maintenance-root.ts";
 import { inspectQmdMaintenancePayload, QMD_SCHEDULER_KEY } from "./qmd-scheduler.js";
 import { schedulerCadenceSeconds } from "./watchdog-runtime.js";
 
@@ -10,6 +12,13 @@ export function auditQmdScheduler(workspace, config, inventory, { declarationPat
   if (config?.qmd?.maintenance?.mode !== "coordinated" && !existsSync(path)) return [];
   const out = [];
   const add = (suffix, level, message, details = {}) => out.push({ code: "WD-QMD-SCHEDULER-" + suffix, level, message, path, details, fixable: false });
+  let queue;
+  if (config?.qmd?.index) {
+    try {
+      const { physicalIndex } = resolveQmdContext({ value: workspace, source: "explicit" });
+      queue = { indexKey: physicalIndex.key, root: maintenanceRoot(physicalIndex, [workspace]) };
+    } catch (error) { add("ROOT", "error", error.message); }
+  }
   let declaration;
   try {
     declaration = JSON.parse(readFileSync(path, "utf8"));
@@ -42,6 +51,9 @@ export function auditQmdScheduler(workspace, config, inventory, { declarationPat
   if (!wrapper || !isDeepStrictEqual(job.payload, declaration.payload)) return out;
   try {
     const report = JSON.parse(readFileSync(wrapper.report, "utf8"));
+    if (queue && ((report.stateRoot ?? resolveQmdMaintenanceStateRoot()) !== queue.root
+      || (report.indexKey && report.indexKey !== queue.indexKey)))
+      add("ROOT", "error", "Coordinator report belongs to another QMD queue");
     const mtime = statSync(wrapper.report).mtimeMs;
     if (report.schema !== "engram.qmd.maintenance-run.v1" || !["ok", "clean", "deferred"].includes(report.status))
       add("REPORT", "error", "QMD coordinator report is invalid, failed or partial", { status: report.status });

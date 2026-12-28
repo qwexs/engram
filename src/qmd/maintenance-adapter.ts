@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { contextError } from "../cli/errors.ts";
+import { confirmedMaintenanceRoot } from "./maintenance-root.ts";
 import { resolveQmdContext } from "./context.ts";
 import { buildQmdInvocation } from "./invocation.ts";
 import {
   resolveQmdMaintenanceMode,
-  resolveQmdMaintenanceStateRoot,
   type QmdMaintenanceMode,
 } from "./maintenance-integration.ts";
 import {
@@ -189,7 +189,7 @@ export async function runGlobalQmdMaintenance(
     context,
     caller,
     collections,
-    stateRoot: options.stateRoot ?? resolveQmdMaintenanceStateRoot(),
+    stateRoot: confirmedMaintenanceRoot(context.physicalIndex, [workspace], options.stateRoot),
     timeoutMs: options.timeoutMs,
     allowPartialDirtyScope: options.allowPartialDirtyScope,
     execute: options.execute,
@@ -221,7 +221,7 @@ export async function markGlobalQmdBackfill(
     options.trustedCollections,
     context.policy.readableCollections,
   );
-  return markQmdDirty(options.stateRoot ?? resolveQmdMaintenanceStateRoot(), {
+  return markQmdDirty(confirmedMaintenanceRoot(context.physicalIndex, [workspace], options.stateRoot), {
     indexKey: context.physicalIndex.key,
     collections,
     reason: "operator:initial-backfill",
@@ -251,7 +251,7 @@ export async function markGlobalQmdInitialSync(
     options.trustedCollections,
     context.policy.readableCollections,
   );
-  return markQmdDirty(options.stateRoot ?? resolveQmdMaintenanceStateRoot(), {
+  return markQmdDirty(confirmedMaintenanceRoot(context.physicalIndex, [workspace], options.stateRoot), {
     indexKey: context.physicalIndex.key,
     collections,
     reason: "operator:initial-sync",

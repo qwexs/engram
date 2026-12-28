@@ -177,6 +177,10 @@ bun bin/engram --workspace /path/to/workspace \
 
 Public `engram qmd update/embed` and generic passthrough are intentionally absent. Index maintenance belongs to the coordinator.
 
+If a broad workspace contains the default OpenClaw state directory, an operator can
+[move just the maintenance queue for one existing QMD index](references/qmd-global-maintenance.md#optional-external-maintenance-root).
+The default path stays unchanged for all other indexes. Plan an offline move before enabling new writers.
+
 ### Heartbeat
 
 Heartbeat is now a deterministic maintenance runner. It handles locks, daily-note rotation and watermarks, domain maintenance, validation, and reporting. KG extraction and automatic promotion are retired; QMD maintenance may be delegated to the global coordinator.

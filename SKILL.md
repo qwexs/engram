@@ -89,6 +89,15 @@ index lease и запускает index-wide `update` перед scoped incremen
 `coordinated` mode не обслуживает QMD и делегирует единому scheduler; см.
 [`references/qmd-global-maintenance.md`](references/qmd-global-maintenance.md).
 
+Если workspace охватывает `$OPENCLAW_STATE_DIR/engram/qmd-maintenance`
+(по умолчанию `~/.openclaw/engram/qmd-maintenance`), приостанови подключение новых источников.
+Проверь физический индекс, все workspace реестра и существующую очередь. Для переноса
+используй [план и откат](references/qmd-global-maintenance.md#optional-external-maintenance-root)
+через `scripts/qmd-maintenance-root.ts` с явным внешним каталогом, например
+`--state-root /var/lib/engram/qmd-state`. Применяй только по согласованию при остановленных
+писателях и свободном lease. Не меняй OpenClaw, не добавляй второй cron и не переноси
+очередь вручную. Сверь поколения, квитанции, поиск по обеим модальностям и отчёт штатного задания.
+
 Безопасная установка launcher:
 
 ```bash

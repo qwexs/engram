@@ -12,7 +12,8 @@ import { preflightCanaryQmdBinding, preflightForegroundMainRecovery, resolveCana
 import { resolveQmdContext } from "./context.ts";
 import type { QmdGlobalRegistry } from "./global-registry.ts";
 import { resolveWorkspaceQmdMaintenanceMode } from "./maintenance-adapter.ts";
-import { markWorkspaceQmdDirty, resolveQmdMaintenanceStateRoot } from "./maintenance-integration.ts";
+import { maintenanceRoot } from "./maintenance-root.ts";
+import { markWorkspaceQmdDirty } from "./maintenance-integration.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const check = (ok: unknown, reason: string) => { if (!ok) throw Error("daily handoff: " + reason); };
@@ -149,7 +150,7 @@ export async function handoffDaily(workspace: string, op: Intent, recovery?: Rec
   let binding: ReturnType<typeof preflightCanaryQmdBinding>;
   if (recovery) {
     check(recovery.index === op.index
-      && resolve(recovery.stateRoot) === resolve(resolveQmdMaintenanceStateRoot()), "coordinator mismatch");
+      && recovery.stateRoot === maintenanceRoot(context.physicalIndex, [workspace]), "coordinator mismatch");
     const matches = recovery.registry.collections.filter(c => resolve(c.path) === dirname(note));
     const entry = matches[0];
     if (matches.length !== 1 || !entry || entry.owner !== op.owner) throw Error("no unique owned session root");

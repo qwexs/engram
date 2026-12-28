@@ -8,6 +8,11 @@ same workspace: the QMD allowlist is workspace-wide. In each chat search its
 explicit collection first. Use separate workspaces when peer-level access
 control is required.
 
+Before activating peers, check that dirty marks can be written outside the workspace.
+If the workspace covers the default queue, follow the
+[offline QMD maintenance move](qmd-global-maintenance.md#optional-external-maintenance-root)
+first. The move does not activate routes, relocate sessions or change the peer policy.
+
 ## Choose the Worker
 
 | Current host | Enrollment path |

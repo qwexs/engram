@@ -424,6 +424,25 @@ export function contextualPrompt(bundle: CompiledBatchBundleV1, now = new Date()
 }
 /** Shadow only: shares the existing tool-free provider boundary. It cannot
  * create canonical files, requeue sources, change policy, or promote to KG. */
+// New provider responses only. Replay must reproduce the stored classification.
+// Route a direct correction for review, not a standing preference or an approval.
+export function routeProcessCorrection(a: ContextAssertion, bundle: CompiledBatchBundleV1): ContextAssertion {
+    if (a.section !== "events" || a.actorRef !== "user" || a.resolution === "ambiguous"
+        || !["unknown", "requested"].includes(a.status)) return a;
+    const direct = a.spans.filter(s => s.role === "user" && s.purpose !== "context"
+        && !s.replyContextRef && !s.episodeContextRef);
+    if (direct.length !== 1) return a;
+    const span = direct[0]!;
+    const input = bundle.inputs.find(i => i.traceId === span.traceId);
+    if (!input || body(input, "user") !== span.quote) return a;
+    const q = span.quote.trim().toLowerCase();
+    if (/[?«»"“”>`]|(?:^|\s)(?:не нужно|не надо|не должна|не должен|если|цитата)(?:\s|$)/u.test(q)) return a;
+    const missedAction = /^(?:(?:тут|здесь|сразу)\s+)?(?:ты (?:должна была|должен был)|тебе (?:надо|нужно|следовало) было|надо было|нужно было|следовало)\s+(?:сразу |самой |самому )?(?!не )\p{L}{3,}/u;
+    const process = /(?:нет инициативы|без инициативы|не хватает инициативы|вместо (?:обсуждения|объяснений|описания|вопросов)|а не (?:спрашивать|описывать|объяснять|ждать|обсуждать))/u;
+    if (!missedAction.test(q) || !process.test(q)) return a;
+    return { ...a, section: "decisions" };
+}
+
 export async function runContextualShadow(options: {
     bundle: CompiledBatchBundleV1;
     model: string;
@@ -468,7 +487,10 @@ export async function runContextualShadow(options: {
             : promptVersion === CONTEXTUAL_PROMPT_VERSION
             ? parseContextualLedger(response.output, options.bundle, options.now?.() ?? new Date())
             : response.output;
-        return { observation: buildContextualObservation(output, options.bundle, evaluationPolicyDigest, options.now?.() ?? new Date()),
+        const routed = typeof output === "string" ? output : {
+            ...output, assertions: output.assertions.map(a => routeProcessCorrection(a, options.bundle)),
+        };
+        return { observation: buildContextualObservation(routed, options.bundle, evaluationPolicyDigest, options.now?.() ?? new Date()),
             requestDigest, usage: response.usage, latencyMs: performance.now() - started };
     } catch (error) {
         const detail = error instanceof ContextualEvaluationError ? error.diagnostic : {stage: "validation" as const, code: "BUNDLE_OR_OBSERVATION_INVALID"};

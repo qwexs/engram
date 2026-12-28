@@ -36,6 +36,7 @@ export type RuntimeObservationBinding = {
   scopeId: string;
   requireOwner: boolean;
   expectedActorId?: string;
+  expectedAccountId?: string;
   topicDomain?: TopicDomainBinding;
   groupDomain?: import("./group-bindings.ts").GroupDirectDomainBinding;
   allowedChannels: readonly ("telegram" | "openclaw")[];
@@ -284,6 +285,10 @@ export class OpenClawObservationRuntimeAdapter {
     if (binding.expectedActorId && actorId !== binding.expectedActorId) {
       throw new RuntimeAdapterError("IDENTITY_CONFLICT", "sender does not match the configured direct peer");
     }
+    if (binding.expectedAccountId && [context.accountId, event.accountId, row(event.metadata)?.accountId]
+      .some(id => id !== undefined && id !== binding.expectedAccountId)) {
+      throw new RuntimeAdapterError("IDENTITY_CONFLICT", "account does not match the configured direct peer");
+    }
     const inboundRunId = sharedOptionalToken("runId", event.runId, context.runId);
     const bindingFingerprint = this.bindingFingerprint(binding);
     const scope: TrustedCompletedTurn["scope"] = {
@@ -367,6 +372,10 @@ export class OpenClawObservationRuntimeAdapter {
     const runtimeSessionKey = sharedToken("sessionKey", event.sessionKey, context.sessionKey);
     const binding = this.options.resolveBinding(runtimeSessionKey);
     if (!binding) return { status: "ignored", reason: "scope_disabled" };
+    if (binding.expectedAccountId && ((metadata?.senderId !== undefined && metadata.senderId !== binding.expectedActorId)
+      || [context.accountId, event.accountId, transport?.accountId].some(id => id !== undefined && id !== binding.expectedAccountId))) {
+      throw new RuntimeAdapterError("IDENTITY_CONFLICT", "persisted direct peer changed");
+    }
     const transportChannel = channel(transport?.channel);
     const messageId = token("transport.messageId", transport?.messageId);
     const transportReplyToId = optionalToken("transport.replyToId", transport?.replyToId);

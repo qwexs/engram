@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
+import { isMainPeer, assertPeerHostRoutes, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
 import {readQualityRollout,qualityScopeEnabled,qualityProducerForScope,contextualEvaluationDigest,readableContextualDigests,contextualPromptForScope,contextualThinkingForScope,qualityTransitionInventory} from "../src/memory-observation/quality-rollout.ts";
 import { RUNTIME_POLICY } from "../src/memory-observation/runtime-authority.ts";
 import { evaluationQuality, evaluationProjectionForScope, readableEvaluationPolicies } from "../src/memory-observation/model-transition.ts";
@@ -141,9 +141,12 @@ if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA || projection
   };
   const host = { agents: { entries: get("agents.entries") },
     bindings: projection.schema === PROJECT_SESSIONS_SCHEMA ? [] : get("bindings") };
-  if (topicWorkspace) assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
-    workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
-  else if (projection.schema === PROJECT_SESSIONS_SCHEMA) assertProjectWorkspace(host.agents.entries, workspace, workspaceId);
+  if (topicWorkspace) {
+    assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
+      workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+    const peers = projection.bindings.filter(isMainPeer);
+    if (peers.length) assertPeerHostRoutes(host, workspace, workspaceId, peers);
+  } else if (projection.schema === PROJECT_SESSIONS_SCHEMA) assertProjectWorkspace(host.agents.entries, workspace, workspaceId);
   else assertPeerHostRoutes(host, workspace, workspaceId, projection.bindings);
 }
  routesChecked=true;

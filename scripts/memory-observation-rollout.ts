@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { withDailyNoteLock } from "../src/daily-note-lock.ts";
-import { assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
+import { assertMainPeers, configuredMainPeers, isMainPeer, assertPeerDomains, assertPeerHostRoutes, configuredPeerBinding, PEER_PROJECTION_SCHEMA } from "../src/memory-observation/peer-bindings.ts";
 import {
   configuredGroupDirectBindings, configuredMainGroupBinding, assertGroupDomainRegistry, isGroupProjectionSchema, assertGroupHostRoutes,
 } from "../src/memory-observation/group-bindings.ts";
@@ -37,7 +37,7 @@ import { hasExactInferenceModelAuthorization } from "../src/memory-observation/i
 import { deriveBatchEvaluationPolicyDigest } from "../src/memory-observation/batch-evaluation-policy.ts";
 import {
   defineCanaryQmdRuntimeResolver, domainQmdCollections,
-  preflightCanaryQmdBinding, preflightProfileCollection, preflightDomainAddition,
+  preflightMainPeers, preflightCanaryQmdBinding, preflightProfileCollection, preflightDomainAddition,
   resolveCanaryQmdRuntimeBinding,
 } from "../src/memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../src/qmd/context.ts";
@@ -55,8 +55,8 @@ function args(argv: string[]): Record<string, string | boolean> {
   for (let index = 3; index < argv.length; index++) {
     const value = argv[index]!;
     if (!value.startsWith("--")) throw new Error(`unknown positional argument: ${value}`);
-    if (["--add-session-domain", "--add-group-domain"].includes(value)
-      && ("add-session-domain" in output || "add-group-domain" in output))
+    if (["--add-session-domain", "--add-group-domain", "--add-main-peers"].includes(value)
+      && ("add-session-domain" in output || "add-group-domain" in output || "add-main-peers" in output))
       throw new Error("add exactly one domain");
     const next = argv[index + 1];
     if (next && !next.startsWith("--")) { output[value.slice(2)] = next; index++; }
@@ -159,7 +159,13 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
   let topicAuthorized = false;
   if (marker && isGroupProjectionSchema(marker.schema)) {
     try {
-      assertGroupHostRoutes(configuredTopicRoutes(), workspace, workspaceId, marker.bindings.filter(b => b.topicDomain || b.groupDomain));
+      const host = configuredTopicRoutes();
+      assertGroupHostRoutes(host, workspace, workspaceId, marker.bindings.filter(b => b.topicDomain || b.groupDomain));
+      const peers = marker.bindings.filter(isMainPeer);
+      if (peers.length) {
+        assertMainPeers(workspace, peers);
+        assertPeerHostRoutes(host, workspace, workspaceId, peers);
+      }
       topicAuthorized = true;
     } catch { /* Changed host routes revoke group activation. */ }
   }
@@ -183,7 +189,7 @@ function hostInferenceBoundary(marker: MemoryObservationProjectionV1 | null): {
     } catch { /* Missing or changed route is not activation authority. */ }
   }
   const mainAuthorized = agentId === "main"
-    && !(marker?.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 && marker.bindings.some(b => b.groupDomain));
+    && !(marker?.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 && marker.bindings.some(b => b.groupDomain || isMainPeer(b)));
   return {
     active: Boolean((mainAuthorized || personalAuthorized || topicAuthorized) && expectedModel
       && hasExactInferenceModelAuthorization(pluginLlmPolicy, expectedModel)),
@@ -330,6 +336,7 @@ disable       Immediate local projection kill switch (--ack-rollback)
 Common:
   --workspace <absolute path>
   --session-key <full agent session key or agent:<id>:* for a v3 family canary>
+  --add-main-peers               enroll configured exact Telegram DMs in a mixed main v6 Worker
   --add-group-domain <slug>      extend exact main Worker by one group-direct (batch only; requires --qmd-manifest)
   --add-session-domain <slug>    extend active v8 by one shared-profile domain (batch only; requires --qmd-manifest)
   --plan-digest <digest>         confirm the reviewed addition on enable-batch-canary
@@ -353,7 +360,9 @@ if (!command || command === "help" || command === "--help") { help(); process.ex
 const batchCommandRequested = command === "plan-batch-canary" || command === "enable-batch-canary";
 const options = args(process.argv);
 const addingGroup = options["add-group-domain"] !== undefined;
-const adding = addingGroup || options["add-session-domain"] !== undefined;
+const addingPeers = options["add-main-peers"] !== undefined;
+if (addingPeers && options["add-main-peers"] !== true) throw new Error("--add-main-peers takes no value");
+const adding = addingPeers || addingGroup || options["add-session-domain"] !== undefined;
 if ((adding && !batchCommandRequested) || (!adding && options["plan-digest"] !== undefined))
   throw new Error("domain addition requires a batch plan or activation");
 const repository = resolve(import.meta.dir, "..");
@@ -500,8 +509,8 @@ function checkActivation(projection: MemoryObservationProjectionV1) {
 // Extending the admission list must not re-date a live queue or derive a
 // different evaluator identity for jobs already admitted under this policy.
 function planAddition() {
-  const key = addingGroup ? "add-group-domain" : "add-session-domain";
-  const name = required(options, key);
+  const key = addingPeers ? "add-main-peers" : addingGroup ? "add-group-domain" : "add-session-domain";
+  const name = addingPeers ? "" : required(options, key);
   const approvedBy = required(options, "approved-by");
   const approvedAt = new Date(required(options, "approved-at")).toISOString();
   const allowed = ["workspace", key, "qmd-manifest", "approved-by", "approved-at", "plan-digest"];
@@ -514,10 +523,33 @@ function planAddition() {
   const context = resolveQmdContext({ value: workspace, source: "explicit" });
   const resolver = defineCanaryQmdRuntimeResolver({ workspace, workspaceId,
     manifestPath: required(options, "qmd-manifest"), context });
+  if (addingPeers) {
+    if (workspaceId !== "main" || current.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6
+      || !previous || !("resolver" in previous) || !current.captureOwnership
+      || current.evaluation?.mode !== "batch-cron" || existsSync(join(dirname(projectionPath), "quality-rollout.json")))
+      throw new Error("main peers require an active mixed v6 Worker without a quality sidecar");
+    const peers = configuredMainPeers(workspace);
+    const unchanged = current.bindings.some(isMainPeer);
+    const bindings = unchanged ? current.bindings : [...current.bindings, ...peers];
+    if (bindings.length > MAX_WORKER_BINDINGS) throw new Error("too many Worker bindings");
+    const host = configuredTopicRoutes();
+    assertGroupHostRoutes(host, workspace, workspaceId, bindings.filter(b => b.topicDomain || b.groupDomain));
+    assertPeerHostRoutes(host, workspace, workspaceId, peers);
+    const daily = current.consumers!.dailyNote;
+    preflightMainPeers({ workspace, peers, previous, resolver, context,
+      timezone: daily.timezone, destinationAt: daily.applyAfter });
+    if (unchanged && JSON.stringify(resolver) !== JSON.stringify(previous)) throw new Error("main peers already pinned");
+    const projection = unchanged ? current : {
+      ...current, bindings, approvedBy, approvedAt,
+      consumers: { dailyNote: { ...daily, qmdBinding: resolver } },
+    };
+    return { projection, unchanged, planDigest: additionDigest(projection, unchanged) };
+  }
   if (addingGroup) {
     if (workspaceId !== "main" || (current.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V2 && current.schema !== MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6)
       || !current.bindings.some(validExactMainBinding) || !current.captureOwnership || current.evaluation?.mode !== "batch-cron")
       throw new Error("group addition requires an active exact main Worker");
+    if (current.bindings.some(isMainPeer)) throw new Error("review mixed peer assignments before changing groups");
     const host = configuredTopicRoutes();
     const group = configuredMainGroupBinding(host, workspace, name);
     const unchanged = current.bindings.some(b => b.groupDomain?.domain === name);
@@ -558,6 +590,11 @@ function planAddition() {
 
 // Pin assignments, not the growing list of chats. A retry works after the first session.
 function additionDigest(projection: MemoryObservationProjectionV1, unchanged: boolean) {
+  if (addingPeers) {
+    assertMainPeers(workspace, projection.bindings.filter(isMainPeer));
+    assertGroupDomainRegistry(workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
+    return "sha256:" + createHash("sha256").update(JSON.stringify(["main-peers", projection, unchanged])).digest("hex");
+  }
   if (addingGroup) {
     assertGroupDomainRegistry(workspace, workspaceId, projection.bindings.filter(b => b.groupDomain));
     return "sha256:" + createHash("sha256").update(JSON.stringify([options["add-group-domain"], projection, unchanged])).digest("hex");

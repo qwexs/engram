@@ -139,3 +139,74 @@ rollback procedure before resuming. No second Worker is needed.
   an empty search does not prove indexing. Follow the
   [QMD maintenance contract](qmd-global-maintenance.md) rather than creating
   a coordinator for this workspace.
+
+## Optional exact DMs on an existing main v6 Worker
+
+This mode is off by default. It requires an active mixed main batch projection
+with either the owner family and exact topics or the exact owner and direct
+groups. It does not convert an owner-only v2/v3 deployment or allow main in
+the standalone v7 rollout. Complete any model transition first. A quality
+sidecar blocks this addition.
+
+Before staging changes, drain pending work, pause the affected schedule and
+preserve verified preimages of the plugin, projection, registry snapshots,
+routes, workspace configuration and scheduler. Deploy and verify the matching
+plugin through the usual approved release and digest readback procedure. Keep
+the existing Worker, epoch, inference policy, scheduler and QMD coordinator.
+
+Prepare each peer as above with `agentId` set to `main`. Each route must be an
+unconditional exact account + direct peer match with route-local
+`session.dmScope` set to `per-account-channel-peer`. A host using
+`per-channel-peer` produces `agent:main:telegram:direct:41`. Adding the account
+changes the session key and starts a separate conversation context. Leave
+the old history in place. Do not change global defaults or alias old keys.
+
+Merge the following example into the main workspace's `engram.json` only
+after verifying both identities and the resolved keys on the host.
+
+```json
+{
+  "memoryObservation": {
+    "mainPeerSessionKeys": [
+      "agent:main:telegram:default:direct:41",
+      "agent:main:telegram:default:direct:42"
+    ]
+  }
+}
+```
+
+Provide distinct active `peer-direct` registry entries. Pin a new in-workspace
+QMD snapshot preserving the existing assignments. Each peer needs main-owned
+daily notes (`memory/agent-main/telegram-<account>-direct-<id>`, `*.md`) and
+domain documents (`memory/domains/<slug>`, `**/*.md`). Keep those collections
+readable only by main in the manifest. The agent still shares a readable set,
+filesystem and any permitted session tools across peers. This feature grants
+no new host permissions and provides no peer-level access control.
+
+Use the same approval instant for the plan and activation. Inspect the plan
+and confirm the exact digest before running the second command.
+
+```bash
+rollout=scripts/memory-observation-rollout.ts
+args=(--workspace "$MAIN_WORKSPACE" --add-main-peers --approved-by "$OPERATOR_SOURCE"
+      --approved-at "$APPROVED_AT" --qmd-manifest "$NEW_SNAPSHOT")
+bun "$rollout" plan-batch-canary "${args[@]}"
+bun "$rollout" enable-batch-canary "${args[@]}" --plan-digest "$REVIEWED_DIGEST" \
+  --ack-loaded-plugin-readback --ack-canary --ack-foreground-offload \
+  --ack-decision-sidecars --ack-batch-cron --ack-immediate-evaluator-off --ack-kill-switch
+bun "$rollout" status --workspace "$MAIN_WORKSPACE"
+```
+
+The list alone does not activate capture. Once enrolled, exact peer scopes
+take precedence. Unknown, wrong-account and accountless Telegram direct keys
+cannot fall through to owner-family capture, including an owner's old DM.
+Owner main and existing group bindings remain in place. Verify route readback
+and the checks above before resuming normal use. Do not infer vector freshness
+from a keyword hit.
+
+Enrollment pins the whole set. Removing the option or changing the set under
+a live projection invalidates it. To roll back, drain and pause the same job,
+run `bun "$rollout" disable --workspace "$MAIN_WORKSPACE" --approved-by "$OPERATOR_SOURCE" --ack-rollback`
+and restore the verified preimages together through the deployment rollback
+procedure. Check the original projection and routes before resuming the same
+schedule. Retain all notes, receipts, histories and index data.

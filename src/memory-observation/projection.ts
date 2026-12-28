@@ -1,5 +1,5 @@
 import { isProfileSession, readSessionDomains } from "../domain-sessions.ts";
-import { assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
+import { assertMainPeers, isMainPeer, assertPeerDomains, PEER_PROJECTION_SCHEMA, validPeerBinding } from "./peer-bindings.ts";
 import { assertGroupDomainRegistry, isGroupProjectionSchema, validGroupDirectBinding, validV5GroupBinding, type GroupDirectDomainBinding } from "./group-bindings.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -198,7 +198,7 @@ function validBinding(
     && /^agent:[A-Za-z0-9._-]+:\*$/.test(binding.runtimeSessionKey);
   return (exactSession || agentFamily)
     && (schema === PEER_PROJECTION_SCHEMA ? validPeerBinding(binding)
-      : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validExactMainBinding(binding)
+      : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6 ? (validMainFamilyBinding(binding) || validExactMainBinding(binding) || isMainPeer(binding)
         || validTopicBinding(binding, "main") && binding.groupDomain === undefined
         || binding.scopeClass === "project" && validGroupDirectBinding(binding, "main"))
       : schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V5 ? validV5GroupBinding(binding)
@@ -378,7 +378,9 @@ export function resolveMemoryObservationProjection(options: {
     if (projection.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6) {
       // Preserve v3 family + topics and v2 exact owner + direct groups separately.
       const family = projection.bindings.some(validMainFamilyBinding);
-      if (projection.workspaceId !== "main" || !groups.length || groups.length !== projection.bindings.length - 1
+      const peers = projection.bindings.filter(isMainPeer);
+      if (peers.length) assertMainPeers(options.workspace, peers);
+      if (projection.workspaceId !== "main" || !groups.length || groups.length + peers.length !== projection.bindings.length - 1
         || groups.some(b => family ? !b.topicDomain : !b.groupDomain)) {
         throw new MemoryObservationProjectionError("main projection requires one retained owner and matching exact groups");
       }
@@ -410,8 +412,12 @@ export function memoryObservationBinding(
   }
   // Exact authority wins independently of file order. A revoked exact route must
   // never be retried through the family selector by runtime callers.
-  const binding = projection.bindings.find(candidate => candidate.runtimeSessionKey === runtimeSessionKey)
-    ?? ([MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6].includes(projection.schema as any)
+  const exact = projection.bindings.find(candidate => candidate.runtimeSessionKey === runtimeSessionKey);
+  // A missing peer, account mismatch or legacy DM key must not fall through to owner authority.
+  if (!exact && projection.schema === MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6
+    && /^agent:main:telegram:(?:[^:]+:)?direct:/.test(runtimeSessionKey)
+    && projection.bindings.some(isMainPeer)) return null;
+  const binding = exact ?? ([MEMORY_OBSERVATION_PROJECTION_SCHEMA_V3, MEMORY_OBSERVATION_PROJECTION_SCHEMA_V6].includes(projection.schema as any)
       ? projection.bindings.find(candidate => candidate.runtimeSessionKey.endsWith(":*")
         && runtimeSessionKey.startsWith(candidate.runtimeSessionKey.slice(0, -1))) : null);
   return binding ? { ...binding, runtimeSessionKey } : null;

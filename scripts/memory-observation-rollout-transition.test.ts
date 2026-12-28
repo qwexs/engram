@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { MemoryObservationLedger, sha256 } from "../src/memory-observation/ledger.ts";
 import { RUNTIME_POLICY, RUNTIME_AUTHORITY, RUNTIME_REGISTRY } from "../src/memory-observation/runtime-authority.ts";
 import { memoryObservationBinding, resolveMemoryObservationProjection } from "../src/memory-observation/projection.ts";
+import { resolveDeliveryScope } from "../src/context-delivery/contracts.ts";
+import { resolveDomainFromEvent } from "../hooks/_lib/domain-resolve.ts";
 import { enrollSession } from "../src/memory-observation/enroll-session.ts";
 
 const repository = resolve(import.meta.dir, ".."), roots: string[] = [];
@@ -28,13 +30,18 @@ async function hostFixture() {
     + `else if(args[0]==="config"&&args[1]==="get"&&args[2]==="agents.entries.main.model")console.log(JSON.stringify(${JSON.stringify(model)}));\n`
     + `else if(args[0]==="config"&&args[1]==="get"&&args[2]==="plugins.entries.engram-memory-observation.llm")console.log(JSON.stringify({allowModelOverride:true,allowedModels:[${JSON.stringify(model)}]}));\n`
     + `else if(args[2]==="agents.entries")console.log(JSON.stringify({team:{workspace:${JSON.stringify(workspace)}},main:{workspace:${JSON.stringify(workspace)}}}));\n`
-    + `else if(args[2]==="bindings")console.log(JSON.stringify([{type:"route",agentId:"main",match:{channel:"telegram",peer:{kind:"group",id:"-100123"}}}]));\n`
+    + `else if(args[2]==="bindings")console.log(JSON.stringify([...JSON.parse(process.env.FIXTURE_PEERS || "[]"),{type:"route",agentId:"main",match:{channel:"telegram",peer:{kind:"group",id:"-100123"}}}]));\n`
     + `else if(args[2]==="channels.telegram.groups")console.log(JSON.stringify({"-100123":{enabled:!process.env.FIXTURE_NO_GROUP}}));\n`
     + `else if(args[0]==="infer"){const sources=JSON.parse(args.at(-1)).task.sources;
        const text=JSON.stringify({schema:"engram.memory-batch-shadow-output.v1",groups:[{groupId:"one",decision:"skip",
          sourceRefs:sources.map(s=>s.sourceRef.traceId),reason:"social_noise"}]});
+       const source=sources[0];
+       const decision=process.env.FIXTURE_PEERS && JSON.stringify({schema:"engram.memory-batch-shadow-output.v1",
+         groups:[{groupId:"one",decision:"write",sourceRefs:[source.sourceRef.traceId],assertions:[{section:"decisions",
+           text:JSON.stringify(sources).includes("Amberquartz")?"Amberquartz":"Indigocedar", actorRef:"user",outcomeStatus:"decided",
+           confidence:1,reasonCodes:["explicit_decision"],citations:[{traceId:source.sourceRef.traceId,evidenceRef:source.evidenceRefs[0]}]}]}]});
        console.log(JSON.stringify({ok:true,capability:"model.run",transport:"gateway",provider:"openai",model:"gpt-6-luna",
-         attempts:[],outputs:[{text,mediaUrl:null}]}));}\n`
+         attempts:[],outputs:[{text:decision||text,mediaUrl:null}]}));}\n`
     + `else { console.error("unexpected host call"); process.exit(91); }\n`, { mode: 0o755 });
   const common = ["--workspace", workspace, "--session-key", "agent:main:telegram:direct:123", "--scope-id", "telegram:123",
     "--approved-by", "operator", "--approved-at", "2026-10-01T00:00:00.000Z", "--effective-after", "2026-10-01T00:00:00.000Z",
@@ -237,3 +244,126 @@ test("add one group to v2 exact main without widening the owner or replacing the
     expect(() => resolveMemoryObservationProjection({ workspace, workspaceId: "main" })).toThrow();
   }
 });
+
+test("main v6 opts in to two verified peers with one Worker and independent daily receipts", async () => {
+  const { workspace, env, run } = await hostFixture();
+  const file = (name: string) => join(workspace, name);
+  const read = (name: string) => JSON.parse(readFileSync(file(name), "utf8"));
+  const success = (result: ReturnType<typeof run>) => {
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString());
+  };
+  const marker = "memory-state/memory-observation/projection.json";
+  const keys = ["41", "42"].map(id => "agent:main:telegram:default:direct:" + id);
+  const routes = keys.map(key => ({ type: "route", agentId: "main", match: { channel: "telegram", accountId: "default",
+    peer: { kind: "direct", id: key.split(":").at(-1) } }, session: { dmScope: "per-account-channel-peer" } }));
+  const domains = { general: { type: "group-direct", group: { chatId: "-100123" } },
+    alpha: { type: "peer-direct", peer: { chatId: "41" } }, beta: { type: "peer-direct", peer: { chatId: "42" } } };
+  put(file("memory/domains/registry.json"), { domains });
+  const dailyRoots = ["main", "telegram-group--100123", "telegram-default-direct-41", "telegram-default-direct-42"];
+  const cols = [...dailyRoots.map((id, i) => ({ name: "notes-" + i, path: file("memory/agent-main/" + id), owner: "main", mask: "*.md" })),
+    ...Object.keys(domains).map(id => ({ name: "domain-" + id, path: file("memory/domains/" + id), owner: "main", mask: "**/*.md" }))];
+  for (const col of cols) mkdirSync(col.path, { recursive: true });
+  const names = cols.map(c => c.name);
+  const config = { workspace: { id: "main" }, qmd: { index: "lab", collections: names, maintenance: { mode: "coordinated" } } };
+  put(file("engram.json"), config);
+  put(file("cache/qmd/lab.sqlite"), {});
+  const snapshot = (name: string, collections: typeof cols) => put(file(name), {
+    schema: "engram.qmd.global-registry.v1", index: { name: "lab" }, collections,
+    workspaces: [{ id: "main", path: workspace, kind: "technical", parents: [], readableCollections: collections.map(c => c.name) }],
+  });
+  snapshot("old.json", [cols[0]!, cols[1]!, cols[4]!]);
+  snapshot("new.json", cols);
+  const base = ["--workspace", workspace, "--approved-by", "operator", "--approved-at", "2026-10-01T00:00:00Z"];
+  const old = [...base, "--qmd-manifest", file("old.json")];
+  success(run("enable-batch-canary", [...old, "--session-key", "agent:main:main", "--scope-id", "workspace:main",
+    "--inference-model", "openai/gpt-6-luna", "--scheduler-id", "fixture", "--max-inference-calls", "1", "--qmd-collection", names[0]!]));
+  const add = (args: string[]) => [...args, "--plan-digest", success(run("plan-batch-canary", args)).planDigest];
+  success(run("enable-batch-canary", add([...old, "--add-group-domain", "general"])));
+  const before = read(marker);
+  const args = [...base, "--qmd-manifest", file("new.json"), "--add-main-peers"];
+  env.FIXTURE_PEERS = JSON.stringify(routes);
+  expect(run("plan-batch-canary", args).exitCode).not.toBe(0);
+  const enable = (list: string[]) => put(file("engram.json"), { ...config, memoryObservation: { mainPeerSessionKeys: list } });
+  enable([keys[0]!, keys[0]!]);
+  expect(run("plan-batch-canary", args).exitCode).not.toBe(0);
+  enable(keys);
+  const activation = add(args);
+  for (const bad of [[...routes, routes[0]], [routes[1]], routes.map(r => ({ ...r, match: { ...r.match, accountId: "other" } }))]) {
+    env.FIXTURE_PEERS = JSON.stringify(bad);
+    expect(run("enable-batch-canary", activation).exitCode).not.toBe(0);
+    expect(read(marker)).toEqual(before);
+  }
+  env.FIXTURE_PEERS = JSON.stringify(routes);
+  success(run("enable-batch-canary", activation));
+  const load = () => resolveMemoryObservationProjection({ workspace, workspaceId: "main" });
+  const active = load();
+  expect(active.bindings.slice(0, 2)).toEqual(before.bindings);
+  expect(active.evaluation).toEqual(before.evaluation);
+  expect(active.captureOwnership).toEqual(before.captureOwnership);
+  expect(success(run("plan-batch-canary", args)).unchanged).toBe(true);
+  put(file("engram.json"), config);
+  expect(load).toThrow();
+  enable(keys);
+  const ledger = new MemoryObservationLedger({ workspace, workspaceId: "main", exactSessionKeys: keys,
+    producerRegistry: RUNTIME_REGISTRY, authorityPolicy: RUNTIME_POLICY, limits: { evidenceTtlMs: 72 * 3600000, maxJobs: 1000,
+      maxBytes: 67108864, maxQueueAgeMs: 168 * 3600000, maxAttempts: 2, claimTtlMs: 300000, maxInferenceCalls: 0 } });
+  const stateDir = mkdtempSync(join(tmpdir(), "engram-peer-state-"));
+  roots.push(stateDir);
+  env.OPENCLAW_STATE_DIR = stateDir;
+  const words = ["Amberquartz", "Indigocedar"];
+  for (const [i, runtimeSessionKey] of keys.entries()) {
+    const { scopeId, scopeClass, requireOwner } = memoryObservationBinding(active, runtimeSessionKey)!;
+    expect(scopeId).toBe("domain:main:" + ["alpha", "beta"][i]);
+    expect(requireOwner).toBe(false);
+    const identity = { runId: "review", sessionKey: runtimeSessionKey, agentId: "main", workspaceDir: workspace,
+      expectedWorkspaceDir: workspace, channel: "telegram", accountId: "default", senderId: routes[i]!.match.peer.id };
+    expect(resolveDeliveryScope(identity)?.actorId).toBe(identity.senderId);
+    expect(resolveDeliveryScope({ ...identity, accountId: "other" })).toBeNull();
+    expect(resolveDeliveryScope({ ...identity, senderId: "43" })).toBeNull();
+    expect(resolveDomainFromEvent({ type: "agent", action: "bootstrap", sessionKey: runtimeSessionKey,
+      context: { workspaceDir: workspace } }, { kinds: ["peer-direct"] })?.domainName).toBe(["alpha", "beta"][i]);
+    const received = { type: "message", action: "received", sessionKey: runtimeSessionKey,
+      context: { workspaceDir: workspace, chatId: identity.senderId } };
+    expect(resolveDomainFromEvent(received)?.sessionSegment).toBe("telegram-default-direct-" + identity.senderId);
+    expect(resolveDomainFromEvent({ ...received, sessionKey: runtimeSessionKey.replace(":default:", ":other:") })).toBeNull();
+    expect(resolveDomainFromEvent({ ...received, context: { ...received.context, chatId: routes[1-i]!.match.peer.id } })).toBeNull();
+    expect(resolveDomainFromEvent({ ...received, type: "agent", action: "bootstrap",
+      context: { ...received.context, accountId: "other" } })).toBeNull();
+    const sourceTurnId = "channel-user:v1:" + String(i+1).repeat(64);
+    const admitted = new Date(Date.now() - 1200000);
+    for (let retry = 0; retry < 2; retry++) ledger.admit({ sourceTurnId,
+      scope: { workspaceId: "main", runtimeSessionKey, scopeClass, scopeId }, sourceCompletedAt: admitted.toISOString(),
+      authority: RUNTIME_AUTHORITY, evidenceRefs: [{ kind: "source-turn", ref: sourceTurnId, digest: sha256(words[i]!) }],
+      redactedEvidence: { source: { role: "user", text: words[i]! }, outcome: { role: "assistant", text: "Confirmed" } },
+      trustedInputs: ["completed-source-turn", "runtime-session-key", "workspace-binding", "source-completion-time"] }, admitted);
+  }
+  expect(ledger.listQueue()).toHaveLength(2);
+  const worker = () => Bun.spawnSync([process.execPath, join(repository, "scripts/memory-observation-batch-worker.ts"),
+    "--workspace", workspace], { cwd: repository, env });
+  for (let n = 0; n < 3; n++) success(worker());
+  const state = "memory-state/memory-observation/v1/";
+  for (const dir of ["receipts/by-operation", "qmd/index-handoffs"]) expect(readdirSync(file(state + dir))).toHaveLength(2);
+  for (const [i, word] of words.entries()) {
+    const root = cols[i + 2]!.path;
+    const notes = readdirSync(root);
+    expect(notes).toHaveLength(1);
+    const note = readFileSync(join(root, notes[0]!), "utf8");
+    expect(note).toContain(word);
+    expect(note).not.toContain(words[1-i]!);
+    expect(note.match(/<!-- engram-entry:/g)).toHaveLength(1);
+  }
+  // The SDK is installed separately. Use its real CLI and no model downloads.
+  const cli = join(repository, "qmd-sdk/node_modules/.bin/qmd");
+  if (existsSync(cli)) {
+    const qmd = (...args: string[]) => Bun.spawnSync([cli, "--index", "peer-check", ...args], {
+      env: { ...env, HOME: stateDir, QMD_CONFIG_DIR: join(stateDir, "config"), QMD_AUTO_UPDATE: "0" },
+    });
+    for (const c of cols.slice(2, 4))
+      expect(qmd("collection", "add", c.path, "--name", c.name, "--mask", c.mask).exitCode).toBe(0);
+    for (const [i, word] of words.entries()) for (const [j, c] of cols.slice(2, 4).entries()) {
+      const hits = success(qmd("search", word, "-c", c.name, "-n", "2", "--json"));
+      expect(hits).toHaveLength(i === j ? 1 : 0);
+    }
+  }
+}, 30000);

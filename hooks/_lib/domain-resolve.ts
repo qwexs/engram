@@ -63,6 +63,21 @@ export type ResolveOpts = {
 
 const ALL_KINDS: SessionKind[] = ["topic-thread", "peer-direct", "group-direct"];
 
+// null preserves legacy routing. An explicit but invalid list authorizes no DMs.
+function mainPeerKeys(workspace: string): string[] | null {
+  const path = join(workspace, "engram.json");
+  if (!existsSync(path)) return null;
+  try {
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const keys = config?.memoryObservation?.mainPeerSessionKeys;
+    if (config?.workspace?.id !== "main" || keys === undefined) return null;
+    if (!Array.isArray(keys) || new Set(keys).size !== keys.length
+      || keys.some(k => typeof k !== "string" || k !== k.toLowerCase()
+        || parseAccountDirectKey(k)?.agentId !== "main")) return [];
+    return keys;
+  } catch { return []; }
+}
+
 /** Parse sessionKey to extract chatId and topicId.
  * Session key format: agent:<agentId>:telegram-group-<chatId>-topic-<topicId>
  * or agent:<agentId>:telegram-direct-<chatId> */
@@ -122,11 +137,32 @@ export function resolveDomainFromEvent(
     (resolvedAgentId ? resolveWorkspaceByAgentId(resolvedAgentId) : null);
   if (!workspaceDir) return null;
 
+  const peers = allowedKinds.includes("peer-direct") ? mainPeerKeys(workspaceDir) : null;
+  const direct = parseAccountDirectKey(sessionKey);
+  if (peers !== null && direct) {
+    const ctx = event.context ?? {};
+    if (!peers.includes(sessionKey)) return null;
+    for (const source of [event, ctx, event.metadata, ctx.metadata]) {
+      if (!source) continue;
+      if ((source.sessionKey !== undefined && source.sessionKey !== sessionKey)
+        || (source.agentId !== undefined && source.agentId !== "main")
+        || (source.accountId !== undefined && source.accountId !== direct.accountId)
+        || [source.chatId, source.actorId, source.senderId].some(id => id !== undefined && String(id) !== direct.chatId)
+        || (source.conversationId !== undefined && ![direct.chatId, "telegram:" + direct.chatId].includes(String(source.conversationId))))
+        return null;
+    }
+    const result = resolveDomainFromRegistry({ chatId: direct.chatId, topicId: null,
+      allowedKinds, workspaceDir, sessionKey, resolvedAgentId });
+    if (!result || result.domainEntry.type !== "peer-direct" || String(result.domainEntry.peer.chatId) !== direct.chatId)
+      return null;
+    return { ...result, sessionSegment: normalizeSessionSegment(sessionKey)! };
+  }
+
   // For bootstrap events, chatId/topicId are not in event.context.
   // Parse them from the sessionKey.
   if (isBootstrap) {
     const parsed = parseSessionKeyForChatTopic(sessionKey);
-    if (!parsed) return null;
+    if (!parsed || (peers !== null && !parsed.topicId && !parsed.chatId.startsWith("-"))) return null;
     return resolveDomainFromRegistry({
       chatId: parsed.chatId,
       topicId: parsed.topicId,
@@ -198,6 +234,9 @@ export function resolveDomainFromEvent(
   } else {
     sessionKind = "group-direct";
   }
+
+  // Neither missing nor malformed keys may reach the chat-only DM lookup.
+  if (sessionKind === "peer-direct" && peers !== null) return null;
 
   // Filter by allowed kinds
   if (!allowedKinds.includes(sessionKind)) return null;

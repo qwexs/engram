@@ -299,3 +299,35 @@ export function resolveCanaryQmdRuntimeBinding(input: {
     ].join("\0")),
   };
 }
+
+/** Enrollment may add only the approved peer roots to the pinned main slice. */
+export function preflightMainPeers(input: {
+  workspace: string; peers: { runtimeSessionKey: string; scopeId: string }[];
+  previous: MemoryObservationQmdResolverV1; resolver: MemoryObservationQmdResolverV1;
+  context: QmdContextLike; timezone: string; destinationAt: string;
+}) {
+  const { workspace, previous, resolver, context } = input;
+  const old = normalizeManifest(readPinnedManifest(workspace, "main", previous).manifest);
+  const registry = normalizeManifest(readPinnedManifest(workspace, "main", resolver).manifest);
+  const added = new Set<string>();
+  for (const peer of input.peers) {
+    const daily = resolveCanaryQmdRuntimeBinding({ ...input, runtimeSessionKey: peer.runtimeSessionKey });
+    const domain = peer.scopeId.slice("domain:main:".length);
+    const entry = registry.collections.find(c => c.owner === "main" && c.path === join(workspace, "memory/domains", domain));
+    if (!entry || entry.mask !== "**/*.md" || !context.policy.ownedCollections.includes(entry.name)
+      || !context.policy.readableCollections.includes(entry.name)) fail("missing exact main peer domain collection");
+    for (const name of [daily.collection, entry.name]) {
+      if (registry.workspaces.some(w => w.id !== "main" && w.readableCollections.includes(name)))
+        fail("peer collection is readable outside main");
+      if (!old.collections.some(c => c.name === name)) added.add(name);
+    }
+  }
+  const prior = {
+    ...registry, collections: registry.collections.filter(c => !added.has(c.name)),
+    workspaces: registry.workspaces.map(w => w.id !== "main" ? w : {
+      ...w, readableCollections: w.readableCollections.filter(c => !added.has(c)),
+    }),
+  };
+  if (registrySliceDigest(prior, "main") !== previous.workspaceRegistryDigest)
+    fail("peer enrollment changes existing workspace assignments");
+}

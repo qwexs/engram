@@ -1451,3 +1451,20 @@ describe("E2: transcript correlation", () => {
     expect(store.listQueue()).toHaveLength(success ? 1 : 0);
   });
 });
+
+test("account-bound peer rejects conflicting sender and account before source admission", () => {
+  const f = hookFixtures();
+  const runtime = adapter({ binding: {
+    workspaceId: "fixture-main", scopeClass: "project", scopeId: "domain:fixture-main:alpha",
+    expectedActorId: f.receivedEvent.senderId, expectedAccountId: "default", requireOwner: false,
+    allowedChannels: ["telegram"], admit: () => { throw Error("unexpected admission"); },
+  } });
+  expect(() => runtime.captureMessageReceived({ ...f.receivedEvent, senderId: "77" },
+    { ...f.receivedContext, senderId: "77" })).toThrow("sender does not match");
+  expect(() => runtime.captureMessageReceived(f.receivedEvent,
+    { ...f.receivedContext, accountId: "other" })).toThrow("account does not match");
+  expect(runtime.captureMessageReceived(f.receivedEvent,
+    { ...f.receivedContext, accountId: "default" }).status).toBe("captured");
+  Object.assign(f.persistedEvent.message.__openclaw, { senderId: "77", senderIsOwner: false });
+  expect(() => runtime.adoptPersistedUser(f.persistedEvent, { sessionKey })).toThrow("persisted direct peer changed");
+});

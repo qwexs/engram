@@ -89,6 +89,31 @@ test("v6 preserves main family but exact topic authority wins in either order", 
   }
   for (const value of [ { ...p, bindings: [topic] }, { ...p, bindings: [family] }, { ...p, workspaceId: "other" },
     { ...p, bindings: [{ ...family, requireOwner: false }, topic] }, { ...p, schema: "engram.memory-observation-rollout.v4" } ]) expect(() => load(value)).toThrow();
+  const key = "agent:main:telegram:default:direct:41";
+  const peer = { runtimeSessionKey: key, scopeId: "domain:main:alpha", scopeClass: "project",
+    requireOwner: false, allowedChannels: ["telegram"] };
+  mkdirSync(join(f.workspace, "memory/domains/alpha"));
+  f.domains.alpha = { type: "peer-direct", peer: { chatId: "41" } };
+  f.writeRegistry();
+  const mixed = { ...p, bindings: [family, topic, peer] };
+  expect(() => load(mixed)).toThrow();
+  writeFileSync(join(f.workspace, "engram.json"), JSON.stringify({ workspace: { id: "main" },
+    memoryObservation: { mainPeerSessionKeys: [key] } }));
+  // Staging a workspace option alone must not change a live projection.
+  expect(memoryObservationBinding(load(), key)?.requireOwner).toBe(true);
+  for (const bindings of [mixed.bindings, [peer, topic, family]]) {
+    const active = load({ ...mixed, bindings });
+    expect(memoryObservationBinding(active, key)).toEqual(peer);
+    expect(memoryObservationBinding(active, topic.runtimeSessionKey)).toEqual(topic);
+    expect(memoryObservationBinding(active, "agent:main:main")?.requireOwner).toBe(true);
+    for (const other of ["other:direct:41", "default:direct:42", "direct:41", "default:direct:41:thread:2"])
+      expect(memoryObservationBinding(active, "agent:main:telegram:" + other)).toBeNull();
+  }
+  for (const invalid of [{ requireOwner: true }, { scopeId: "domain:main:smm" }, { gatewayProfileId: "41" }])
+    expect(() => load({ ...p, bindings: [family, topic, { ...peer, ...invalid }] })).toThrow();
+  f.domains.alpha.archived = true;
+  f.writeRegistry();
+  expect(() => load(mixed)).toThrow();
   f.domains.smm.topic.topicId = "9"; f.writeRegistry();
   expect(() => load()).toThrow("registry authorization");
 });

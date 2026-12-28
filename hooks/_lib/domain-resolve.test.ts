@@ -528,3 +528,45 @@ describe("archive reactivation on message", () => {
     expect(after).toBe(before);
   });
 });
+
+describe("main peer hook opt-in", () => {
+  const keys = ["one", "two"].map(a => `agent:main:telegram:${a}:direct:41`);
+  const peer = (accountId: string) => ({ type: "peer-direct", peer: { chatId: "41", accountId } });
+  const domains = { alpha: peer("one"), beta: peer("two"), other: peer("three") };
+  function fixture(id: string, list?: string[], registry = domains) {
+    const { testDir } = setupWorkspace(registry);
+    writeFileSync(join(testDir, "engram.json"), JSON.stringify({
+      workspace: { id }, memoryObservation: { mainPeerSessionKeys: list },
+    }));
+    return { workspaceDir: testDir, chatId: "41" };
+  }
+  for (const bootstrap of [false, true]) {
+    const kind = bootstrap ? { type: "agent", action: "bootstrap" } : { type: "message", action: "received" };
+    test(kind.action + ": off and non-main retain legacy selection and segment", () => {
+      for (const id of ["main", "team"]) {
+        const context = fixture(id, id === "main" ? undefined : keys);
+        const sessionKey = keys[1]!.replace(":main:", ":" + id + ":");
+        const result = resolveDomainFromEvent({ ...kind, context, sessionKey });
+        expect(result?.domainName).toBe(bootstrap ? "beta" : "alpha");
+        expect(result?.sessionSegment).toBe("telegram-direct--41");
+      }
+    });
+    test(kind.action + ": opt-in requires one unambiguous exact peer without identity conflicts", () => {
+      const context = fixture("main", keys);
+      const event = { ...kind, context, sessionKey: keys[1]! };
+      expect(resolveDomainFromEvent(event)?.domainName).toBe("beta");
+      expect(resolveDomainFromEvent(event)?.sessionSegment).toBe("telegram-two-direct-41");
+      expect(resolveDomainFromEvent({ ...event, sessionKey: keys[0] })?.domainName).toBe("alpha");
+      for (const sessionKey of ["", "agent:main:telegram:direct:41", "agent:main:telegram:two:direct:",
+        "agent:main:telegram:three:direct:41", "agent:team:telegram:two:direct:41", keys[1] + ":thread:1"])
+        expect(resolveDomainFromEvent({ ...event, sessionKey })).toBeNull();
+      for (const conflict of [{ sessionKey: keys[0] }, { accountId: "one" }, { senderId: "42" },
+        { actorId: "42" }, { metadata: { senderId: "42" } }, { conversationId: "telegram:42" }])
+        expect(resolveDomainFromEvent({ ...event, context: { ...context, ...conflict } })).toBeNull();
+      for (const list of [[], [...keys, keys[1]!], [...keys, "bad"]])
+        expect(resolveDomainFromEvent({ ...event, context: fixture("main", list) })).toBeNull();
+      const duplicate = { ...domains, duplicate: peer("two") };
+      expect(resolveDomainFromEvent({ ...event, context: fixture("main", keys, duplicate) })).toBeNull();
+    });
+  }
+});

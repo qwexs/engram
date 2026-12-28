@@ -8,6 +8,27 @@ same workspace: the QMD allowlist is workspace-wide. In each chat search its
 explicit collection first. Use separate workspaces when peer-level access
 control is required.
 
+## Choose the Worker
+
+| Current host | Enrollment path |
+|---|---|
+| Dedicated non-main Telegram agent | Use the v7 cohort procedure below with `--peer-session-keys`. |
+| Existing mixed main v6, owner family with topics or exact owner with direct groups | Use only the optional main procedure shipped with builds supporting `--add-main-peers`. Keep the existing Worker. |
+| Owner-only main v2/v3, a transition or execution profile, or a quality sidecar | Stop. The additive main procedure does not support this state. Do not create an unrelated group to qualify. |
+| Trusted service routes employee chats | Follow [domain sessions](domain-sessions.md) for v8. |
+
+Run these read-only checks from the **installed** Engram directory. Keep
+status output private because the projection can include real identifiers.
+
+```bash
+bun scripts/memory-observation-rollout.ts --help
+bun scripts/memory-observation-rollout.ts status --workspace "$WORKSPACE"
+```
+
+Check the active schema, owner and group bindings, loaded plugin digest and
+scheduler before making changes. If the flag or matching procedure is absent,
+stop. A package version alone cannot establish support.
+
 ## Prepare a peer
 
 1. Confirm the authorized Telegram user ID and the bot account ID from trusted
@@ -33,7 +54,15 @@ control is required.
    `agent:<team-agent>:telegram:<bot-account>:direct:<telegram-user-id>`.
    Confirm this key on a real inbound turn when available. Do not rewrite
    stored session keys or move old conversations into the new partition.
-2. Create an active, unique domain with `peer.chatId` for the verified user:
+2. Verify the unique active domain assignment before provisioning.
+
+   The current `add-domain.js --peer` writes only `peer.chatId` and rejects a
+   second entry for the same ID. Missing `peer.accountId` means `default`.
+   For a named bot, require an approved registry assignment with the matching
+   `peer.accountId` before enrollment. If provisioning cannot express that
+   assignment, stop. Never substitute the default account.
+
+   For a new, unassigned peer on the default account only, run the following.
 
    ```bash
    bun "$ENGRAM_DIR/scripts/add-domain.js" --workspace "$TEAM_WORKSPACE" \
@@ -58,6 +87,8 @@ control is required.
    Do not grant the owner workspace read access just to make preflight pass.
 
 ## Activate the first cohort
+
+This section and the cohort expansion below apply only to non-main v7.
 
 On a host update, first deploy matching Engram source, plugin and hooks without
 changing existing Worker authority. For an eligible plugin-only upgrade, use
@@ -124,6 +155,17 @@ cannot be completed, restore the verified preimages through the deployment's
 rollback procedure before resuming. No second Worker is needed.
 
 ## Accept the change
+
+For the optional main mode, the workspace list affects DM hook selection
+before Worker activation. Stage it during the same approved quiet window as
+the routes and projection. Check both bootstrap and message resolution for
+each exact key. Confirm the returned session segment matches the daily root.
+A missing key or conflicting identity must never select another peer or the
+owner. If the hook works but no receipt appears, check the loaded plugin,
+projection, capture boundary and queue before touching the index. If the
+receipt exists, check the QMD handoff, coordinator generation and exact
+collection. Check vector freshness separately from lexical search.
+
 
 - Confirm the deployed hook selects the correct domain for each exact key and
   does not inject a peer domain for an unknown peer. Check each QMD collection

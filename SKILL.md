@@ -146,6 +146,7 @@ Keep transcripts and Worker receipts scoped to the exact session. Sessions expli
 
 | Session Type | Memory Scope | KG Access | Daily Notes |
 |---|---|---|---|
+| Enrolled Telegram peer on main | Exact peer domain and approved collections | No owner grant | Separate daily notes and receipts |
 | Authorized direct chat | Own KG + explicitly readable collections | Typed ingress only | Ownership-aware |
 | [Project sessions (manual or routed)](references/domain-sessions.md) | One shared domain collection | ❌ | Shared domain daily notes, exact session receipts |
 | Group (topic) | Domain context only | ❌ | ✅ (own session) |
@@ -157,7 +158,27 @@ Keep transcripts and Worker receipts scoped to the exact session. Sessions expli
 - Group chats **CANNOT** see `MEMORY.md` or `life/` — only main session has full KG access.
 - **Always** specify `-c <collection>` in QMD queries — never query without a collection flag.
 
-### Employee chats on a shared agent
+### Telegram DMs on a shared agent
+
+Use the [Telegram DM procedure](references/peer-direct.md) for a bot receiving
+direct messages. Verify the bot account and sender from trusted host metadata.
+A display name, chat text or DM with the bot grants no owner or KG authority.
+
+- Check the deployed revision and the active projection first. A non-main
+  peer Worker uses v7. On an existing mixed main v6 Worker, use the optional
+  `memoryObservation.mainPeerSessionKeys` list only if the installed rollout
+  CLI advertises `--add-main-peers`. Stop if the build or projection is ineligible.
+- Before changing a route, compare the resolved keys. A move from
+  `per-channel-peer` to route-local `per-account-channel-peer` starts a new
+  context. Preserve prior history. Never rewrite keys or change global scope.
+- For enrolled main DMs, use only the exact account and sender's domain,
+  daily path and explicitly scoped QMD collections. On ambiguous identity,
+  stop and report the mismatch. Never retry through owner memory or another
+  peer. Shared tools and workspace reads still require independent access controls.
+- Reuse the existing main Worker and physical index coordinator. Check the
+  receipt and scoped retrieval for each peer. Never run full init for enrollment.
+
+### Employee chats through a trusted service
 
 Use [domain sessions](references/domain-sessions.md) when a trusted service owns chat access and sends a verified route on every turn.
 
@@ -446,7 +467,7 @@ Pattern for subagents with `cleanup: "delete"` and long-term memory via domains.
 | `dev-project` | `kgEntity` for KG projects, `sessionKeys` or `sessionRoute` for session domains | Project work or shared notes across assigned chats |
 | `cron-task` | — | Periodic tasks, subagent on schedule |
 | `topic-thread` | `topic: {chatId, topicId}` | Telegram topic as memory contour |
-| `peer-direct` | `peer: {chatId}` | [Telegram DMs in a shared workspace](references/peer-direct.md) |
+| `peer-direct` | `peer.chatId` and `peer.accountId` (defaults to `default`) | [Telegram DMs in a shared workspace](references/peer-direct.md) |
 | `group-direct` | `group: {chatId}` | Telegram group without topics |
 | `meta-domain` | `topic` / `peer` / `group` | Vertical QMD access across lower-level workspaces. Uses `qmdCollections` array. Auto-propagates new domain collections. |
 

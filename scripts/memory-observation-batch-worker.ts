@@ -150,6 +150,11 @@ function workerReadback() {
   }
   return report;
 }
+function reportBlockedFamily(health: ReturnType<typeof workerReadback>, execution: ReturnType<typeof memoryWorkerRunResult>) {
+  health.status = "degraded";
+  health.reasons.push("FAMILY_GROUP_QMD_COLLECTION_MISSING");
+  execution.warnings = [...new Set([...(execution.warnings ?? []), "daily_note:FAMILY_GROUP_QMD_COLLECTION_MISSING"])];
+}
 const parkedKeys = new Set<string>();
 function parkedForWake(observation: Record<string,any>): boolean {
   const scope = admittedScope(observation);
@@ -170,7 +175,9 @@ if (memoryBatchIsIdle(workspace, topicWorkspace, projection, parkedForWake)) {
   scanSourceDebt(workspace, new Date(), { stopExpiredRecovery: true });
   const health = workerReadback();
   const execution = memoryWorkerRunResult();
+  if (parkedKeys.size) reportBlockedFamily(health, execution);
   emitRun({
+    blockedFamilyGroupCount: parkedKeys.size,
     schema: "engram.memory-batch-live-run.v1", workspaceId, schedulerId: batch.schedulerId,
     execution, health, fastPath: "no_pending_work", evaluation: idle, evaluationScope: null,
     apply: idle, applyScope: null,
@@ -576,9 +583,7 @@ const execution = memoryWorkerRunResult({ evaluations: evaluations.map(entry => 
   applications: applications.map(({ result, missingGroupCollection }) => ({ ...result, missingGroupCollection })), domains,
   blockers:[...qualityBlockers.values(),...historicalBlockers.values()].map(reason=>({reason})) });
 if (blockedGroups.size || applications.some(entry => entry.missingGroupCollection)) {
-  health.status = "degraded";
-  health.reasons.push("FAMILY_GROUP_QMD_COLLECTION_MISSING");
-  execution.warnings = [...new Set([...(execution.warnings ?? []), "daily_note:FAMILY_GROUP_QMD_COLLECTION_MISSING"])];
+  reportBlockedFamily(health, execution);
 }
 process.exitCode = execution.exitCode;
 emitRun({

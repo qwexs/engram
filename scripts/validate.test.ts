@@ -1,3 +1,4 @@
+import { auditRetiredHeartbeatProbe } from './_lib/heartbeat-probe-watchdog.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,12 +68,24 @@ describe('cron visibility and payload contracts', () => {
     const root = fixture(true);
     writeFileSync(join(root, 'bin/openclaw'), '#!/bin/sh\ntouch called\necho "[]"\n');
     const before = snapshot(root);
-    expect(run(root, ['--retired-heartbeat']).status).toBe(0);
+    const skipped = run(root, ['--retired-heartbeat']);
+    expect(skipped.status).toBe(0);
+    expect(auditRetiredHeartbeatProbe(skipped.report)).toEqual([]);
     expect(snapshot(root)).toEqual(before);
     rmSync(join(root, 'memory'), { recursive: true });
     expect(run(root, ['--retired-heartbeat']).report.summary.errors).toBeGreaterThan(0);
-    run(root);
+    const active = run(root);
+    expect(active.report.heartbeatCronAttempts).toBe(1);
+    expect(auditRetiredHeartbeatProbe(active.report)).toMatchObject([{code:'WD-CRON-RETIRED-PROBE', level:'error'}]);
     expect(snapshot(root).called).toBeDefined();
+  });
+  test('missing or invalid attempt counts cannot prove a retired probe was skipped', () => {
+    for (const heartbeatCronAttempts of [undefined, null, -1, '0', false, 0.1]) {
+      expect(auditRetiredHeartbeatProbe({heartbeatCronAttempts})).toMatchObject([{level:'warn'}]);
+    }
+    const root = fixture(true);
+    writeFileSync(join(root, 'bin/openclaw'), '#!/bin/sh\nexit 1\n');
+    expect(auditRetiredHeartbeatProbe(run(root).report)[0].level).toBe('error');
   });
   for (const shape of ['array', 'object']) test(`accepts ${shape} inventory and command argv/cwd`, () => {
     const root = fixture(true), jobs = [job(root)];

@@ -61,6 +61,7 @@ const findings = [];
 let area = 'runtime';
 let section = 'structure';
 let skipped = 0;
+let heartbeatCronAttempts = 0;
 function log(message) { if (!args.json) console.log(message); }
 const VALID_ABSTRACTION = ['episode', 'pattern', 'principle'];
 const VALID_STATUS = ['active', 'superseded', 'pending'];
@@ -503,6 +504,7 @@ if (args['retired-heartbeat']) {
   // Disabled jobs are intentionally omitted unless --all is supplied. Presence
   // and enabled state are distinct: a maintenance freeze must not be reported
   // as a missing job.
+  heartbeatCronAttempts++;
   const cronProbe = spawnSync('openclaw', ['cron', 'list', '--all', '--agent', agentId, '--json'], { encoding: 'utf8', shell: false, timeout: 30000 });
   if (cronProbe.error || cronProbe.status !== 0) {
     unverified(`openclaw cron list unavailable (${cronProbe.error?.message || 'exit ' + cronProbe.status}) — cron checks unverified`);
@@ -735,7 +737,7 @@ const warnings = findings.filter(f => f.area !== 'archive' && f.level === 'warn'
 const summary = { errors, warnings, skipped, readOnly: true, fixed: 0,
   archiveErrors: findings.filter(f => f.area === 'archive' && f.level === 'error').length,
   archiveWarnings: findings.filter(f => f.area === 'archive' && f.level === 'warn').length };
-if (args.json) console.log(JSON.stringify({ schema: 'engram.validate.v1', workspace: WORKSPACE, findings, summary }));
+if (args.json) console.log(JSON.stringify({ schema: 'engram.validate.v1', workspace: WORKSPACE, findings, summary, heartbeatCronAttempts }));
 else {
   log('\n--- Summary ---');
   log(`Errors:   ${errors}`);

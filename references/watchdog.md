@@ -376,3 +376,14 @@ bun skills/engram/scripts/watchdog.js \
   --output /path/to/workspace/ops/watchdog/latest.json \
   --exit-zero-on-warn
 ```
+
+### Retired heartbeat probes (fleet maintenance)
+
+For each explicitly retired workspace, pass `--retired-heartbeat` to
+`validate.js --json` and feed the result to `auditRetiredHeartbeatProbe`
+from `scripts/_lib/heartbeat-probe-watchdog.js` **before** filtering legacy
+cron findings. Route returned findings by level. `WD-CRON-RETIRED-PROBE`
+is an error even for failed CLI attempts; `WD-CRON-PROBE-UNVERIFIED` warns
+about missing/invalid telemetry. This check consumes the existing report;
+it does not run cron, infer retirement, or replace live scheduler audits.
+Standalone watchdog runs without this fleet input do not make this check.

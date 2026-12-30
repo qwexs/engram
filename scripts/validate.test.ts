@@ -63,6 +63,17 @@ describe('read-only validator JSON contract', () => {
 });
 
 describe('cron visibility and payload contracts', () => {
+  test('retired heartbeat avoids the CLI but still checks memory integrity', () => {
+    const root = fixture(true);
+    writeFileSync(join(root, 'bin/openclaw'), '#!/bin/sh\ntouch called\necho "[]"\n');
+    const before = snapshot(root);
+    expect(run(root, ['--retired-heartbeat']).status).toBe(0);
+    expect(snapshot(root)).toEqual(before);
+    rmSync(join(root, 'memory'), { recursive: true });
+    expect(run(root, ['--retired-heartbeat']).report.summary.errors).toBeGreaterThan(0);
+    run(root);
+    expect(snapshot(root).called).toBeDefined();
+  });
   for (const shape of ['array', 'object']) test(`accepts ${shape} inventory and command argv/cwd`, () => {
     const root = fixture(true), jobs = [job(root)];
     writeFileSync(join(root, 'bin/inventory.json'), JSON.stringify(shape === 'array' ? jobs : { jobs }));

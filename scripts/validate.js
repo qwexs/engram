@@ -17,6 +17,7 @@ const { values: args } = parseArgs({
   options: {
     'fix': { type: 'boolean', default: false },
     'json': { type: 'boolean', default: false },
+    'retired-heartbeat': { type: 'boolean', default: false },
     'quality': { type: 'boolean', default: false },
     'agent-id': { type: 'string' },
     'help': { type: 'boolean', short: 'h', default: false },
@@ -33,6 +34,7 @@ Usage:
 
 Options:
   --fix            Deprecated compatibility flag; always read-only
+  --retired-heartbeat  Skip only the legacy heartbeat cron probe for retired deployments
   --json           Emit engram.validate.v1 structured report
   --agent-id <id>  Agent identifier (default: main)
   -h, --help       Show this help
@@ -487,7 +489,10 @@ if (existsSync(heartbeatPath)) {
 section = 'cron';
 log('\n--- Cron Config ---');
 const cronCfg = _config && _config.cron;
-if (!cronCfg || !cronCfg.expectedJobName) {
+if (args['retired-heartbeat']) {
+  skipped++;
+  ok('Legacy heartbeat cron probe skipped explicitly: retired heartbeat');
+} else if (!cronCfg || !cronCfg.expectedJobName) {
   skipped++;
   ok('Cron drift check skipped (engram.json -> cron.expectedJobName not set for this workspace)');
 } else {

@@ -1,7 +1,7 @@
 /** Administrative code-only release. No inference, source/queue mutation or
  * lineage retirement. Call only inside the existing fleet maintenance barrier. */
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync,realpathSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync,realpathSync,lstatSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {sha256,type Digest,type JsonValue} from './ledger.ts';
 import {acquireProcessLease} from './process-lease.ts';
@@ -31,6 +31,8 @@ export type CodeOnlyReleaseAttestation={
   |['opt-in-telegram-peer-bindings','execution-profile-code-compatibility'];
  unchanged:{evaluator:true;model:true;sourcePolicy:true;authority:true;consumerSemantics:true};
  exactWorkspaceIds:string[];
+ /** Optional configured workspaces with no observation state. Never exclude an existing or disabled Worker. */
+ inactiveWorkspaceIds?:string[];
  /** Only the already-invalid named marker may stay invalid. Never re-authorize it. */
  preserveInvalidTransition?:{workspaceId:string;originalFileDigest:Digest;failureCode:'MODEL_TRANSITION_IDENTITY_CHANGED'};
 };
@@ -39,7 +41,7 @@ type Artifact={workspaceId:string;kind:'projection'|'quality'|'transition'|'prof
 type WorkspaceProof=WorkspaceRef&{projectionBeforeDigest:Digest;projectionAfterDigest:Digest;
  transitionStatus:'absent'|'valid-retargeted'|'invalid-preserved';transitionFailureCode:string|null};
 export type CodeOnlyRebindPlan={schema:typeof SCHEMA;planId:Digest;attestation:CodeOnlyReleaseAttestation;
- sourcePluginDigest:Digest;installedPluginPath:string;workspaces:WorkspaceProof[];artifacts:Artifact[]};
+ sourcePluginDigest:Digest;installedPluginPath:string;workspaces:WorkspaceProof[];inactiveWorkspaces?:WorkspaceRef[];artifacts:Artifact[]};
 const rawDigest=(raw:string|null):Digest|null=>raw===null?null:sha256(raw);
 const instant=(s:string)=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 function validateAttestation(a:CodeOnlyReleaseAttestation,now:Date){
@@ -50,8 +52,21 @@ function validateAttestation(a:CodeOnlyReleaseAttestation,now:Date){
   ||!eq(a.unchanged,{evaluator:true,model:true,sourcePolicy:true,authority:true,consumerSemantics:true})
   ||!Array.isArray(a.exactWorkspaceIds)||!a.exactWorkspaceIds.length||a.exactWorkspaceIds.some(w=>!/^[-a-z0-9]+$/.test(w))
   ||new Set(a.exactWorkspaceIds).size!==a.exactWorkspaceIds.length)failure('CODE_REBIND_ATTESTATION_INVALID');
+ if(a.inactiveWorkspaceIds!==undefined&&(!Array.isArray(a.inactiveWorkspaceIds)||!a.inactiveWorkspaceIds.length
+  ||a.inactiveWorkspaceIds.some(w=>typeof w!=='string'||!/^[-a-z0-9]+$/.test(w)||a.exactWorkspaceIds.includes(w))
+  ||new Set(a.inactiveWorkspaceIds).size!==a.inactiveWorkspaceIds.length))failure('CODE_REBIND_ATTESTATION_INVALID');
  if(a.preserveInvalidTransition&&(typeof a.preserveInvalidTransition.workspaceId!=='string'||!a.exactWorkspaceIds.includes(a.preserveInvalidTransition.workspaceId)
   ||a.preserveInvalidTransition.failureCode!=='MODEL_TRANSITION_IDENTITY_CHANGED'||!HASH.test(a.preserveInvalidTransition.originalFileDigest)))failure('CODE_REBIND_EXCEPTION_INVALID');
+}
+/** An absent observer directory is the only supported inactive state. A disabled,
+ * partially provisioned or previously active Worker needs its own reviewed migration. */
+function assertInactiveWorkspace(w:WorkspaceRef){
+ if(!isAbsolute(w.workspace)||resolve(w.workspace)!==realpathSync(w.workspace))failure('CODE_REBIND_WORKSPACE_MISMATCH');
+ const state=join(w.workspace,'memory-state');
+ try{const entry=lstatSync(state);if(!entry.isDirectory()||realpathSync(state)!==state)failure('CODE_REBIND_WORKSPACE_MISMATCH');}
+ catch(error:any){if(error.code==='ENOENT')return;throw error;}
+ try{lstatSync(join(state,'memory-observation'));failure('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');}
+ catch(error:any){if(error.code!=='ENOENT')throw error;}
 }
 function artifact(workspaceId:string,kind:Artifact['kind'],path:string,after:string|null):Artifact{
  if(existsSync(path)&&realpathSync(path)!==path)failure('CODE_REBIND_WORKSPACE_MISMATCH');
@@ -83,13 +98,16 @@ function reboundProfiles(records:Artifact[],saved:unknown,a:CodeOnlyReleaseAttes
 export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAttestation;workspaces:WorkspaceRef[];
  configuredWorkspaces:WorkspaceRef[];installedPluginPath:string;sourcePluginDigest:Digest;now?:Date}):CodeOnlyRebindPlan{
  const a=options.attestation;validateAttestation(a,options.now??new Date());
+ const inactiveIds=a.inactiveWorkspaceIds??[];
  const ids=options.workspaces.map(w=>w.workspaceId).sort();
- if(!eq(ids,[...a.exactWorkspaceIds].sort())||new Set(ids).size!==ids.length
+ if(!eq(ids,[...a.exactWorkspaceIds,...inactiveIds].sort())||new Set(ids).size!==ids.length
   ||!eq(options.configuredWorkspaces.map(w=>w.workspaceId).sort(),ids))failure('CODE_REBIND_FLEET_MISMATCH');
- const artifacts:Artifact[]=[],workspaces:WorkspaceProof[]=[];
+ if(inactiveIds.length&&new Set(options.workspaces.map(w=>w.workspace)).size!==ids.length)failure('CODE_REBIND_WORKSPACE_MISMATCH');
+ const artifacts:Artifact[]=[],workspaces:WorkspaceProof[]=[],inactiveWorkspaces:WorkspaceRef[]=[];
  for(const w of [...options.workspaces].sort((x,y)=>x.workspaceId.localeCompare(y.workspaceId))){
   if(!isAbsolute(w.workspace)||resolve(w.workspace)!==realpathSync(w.workspace)
    ||options.configuredWorkspaces.find(c=>c.workspaceId===w.workspaceId)?.workspace!==w.workspace)failure('CODE_REBIND_WORKSPACE_MISMATCH');
+  if(inactiveIds.includes(w.workspaceId)){assertInactiveWorkspace(w);inactiveWorkspaces.push(w);continue;}
   const state=join(w.workspace,'memory-state/memory-observation'),projectionPath=join(state,'projection.json');
   if(realpathSync(state)!==state)failure('CODE_REBIND_WORKSPACE_MISMATCH');
   const before=storedProjection(resolveMemoryObservationProjection({workspace:w.workspace,workspaceId:w.workspaceId,expectedPluginDigest:a.fromPluginDigest}));
@@ -133,7 +151,7 @@ export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAtt
   }
   workspaces.push({...w,projectionBeforeDigest:hash(before),projectionAfterDigest:hash(after),transitionStatus,transitionFailureCode});
  }
- const base={schema:SCHEMA,attestation:a,sourcePluginDigest:options.sourcePluginDigest,installedPluginPath:resolve(options.installedPluginPath),workspaces,artifacts};
+ const base={schema:SCHEMA,attestation:a,sourcePluginDigest:options.sourcePluginDigest,installedPluginPath:resolve(options.installedPluginPath),workspaces,...(inactiveWorkspaces.length?{inactiveWorkspaces}:{}),artifacts};
  checkInstalledAndSource(base,options.sourcePluginDigest,false);
  return {...base,planId:hash(base)};
 }
@@ -142,7 +160,10 @@ function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
  const {planId,...body}=plan;validateAttestation(plan.attestation,now);
  if(plan.schema!==SCHEMA||plan.sourcePluginDigest!==plan.attestation.toPluginDigest||planId!==hash(body)||!isAbsolute(plan.installedPluginPath)||!eq(plan.workspaces.map(w=>w.workspaceId).sort(),[...plan.attestation.exactWorkspaceIds].sort())
   ||new Set(plan.workspaces.map(w=>w.workspaceId)).size!==plan.workspaces.length
+  ||!eq((plan.inactiveWorkspaces??[]).map(w=>w.workspaceId).sort(),[...(plan.attestation.inactiveWorkspaceIds??[])].sort())
+  ||new Set([...plan.workspaces,...(plan.inactiveWorkspaces??[])].map(w=>w.workspace)).size!==plan.workspaces.length+(plan.inactiveWorkspaces??[]).length
   ||plan.artifacts.length!==plan.workspaces.length*3+plan.artifacts.filter(a=>a.kind==='profiles').length)failure('CODE_REBIND_PLAN_INVALID');
+ for(const w of plan.inactiveWorkspaces??[])assertInactiveWorkspace(w);
  const keys=new Set<string>();
  for(const w of plan.workspaces){
   if(!isAbsolute(w.workspace)||realpathSync(w.workspace)!==w.workspace)failure('CODE_REBIND_WORKSPACE_MISMATCH');
@@ -203,12 +224,16 @@ export type CodeOnlyRebindFault={point:'after_journal'|'after_artifact'|'before_
 /** Parents own the real worker/capture maintenance barrier, install and restart.
  * Journal snapshots contain administrative policy metadata only, never sources. */
 export function applyCodeOnlyPluginRebind(options:{plan:CodeOnlyRebindPlan;journalRoot:string;sourcePluginDigest:Digest;
- workersPaused:true;maintenanceBarrierId:string;now?:Date;fault?:CodeOnlyRebindFault}){
+ workersPaused:true;maintenanceBarrierId:string;configuredWorkspaces?:WorkspaceRef[];now?:Date;fault?:CodeOnlyRebindFault}){
  const {plan}=options;validatePlan(plan,options.now??new Date());
+ if(plan.inactiveWorkspaces?.length){
+  const exact=(rows:WorkspaceRef[])=>rows.map(w=>({workspaceId:w.workspaceId,workspace:w.workspace})).sort((a,b)=>a.workspaceId.localeCompare(b.workspaceId));
+  if(!options.configuredWorkspaces||!eq(exact(options.configuredWorkspaces),exact([...plan.workspaces,...plan.inactiveWorkspaces])))failure('CODE_REBIND_FLEET_MISMATCH');
+ }
  if(options.workersPaused!==true||!options.maintenanceBarrierId?.trim()||!isAbsolute(options.journalRoot))failure('CODE_REBIND_MAINTENANCE_BARRIER_REQUIRED');
  checkInstalledAndSource(plan,options.sourcePluginDigest,true);
  const journal=join(resolve(options.journalRoot),plan.planId.slice(7)),planPath=join(journal,'plan.json'),progressPath=join(journal,'progress.json'),completedPath=join(journal,'completed.json');
- const assertStates=(done:Set<string>)=>{for(const a of plan.artifacts){const current=currentDigest(a);
+ const assertStates=(done:Set<string>)=>{for(const w of plan.inactiveWorkspaces??[])assertInactiveWorkspace(w);for(const a of plan.artifacts){const current=currentDigest(a);
    if(done.has(a.path)?current!==a.afterDigest:current!==a.beforeDigest&&current!==a.afterDigest)failure('CODE_REBIND_ARTIFACT_DIVERGED');}};
  // This preflight prevents a changed workspace from causing any partial publication.
  const initialProgress=existsSync(progressPath)?read(progressPath):null;
@@ -236,7 +261,7 @@ export function applyCodeOnlyPluginRebind(options:{plan:CodeOnlyRebindPlan;journ
    maintenanceBarrierId:options.maintenanceBarrierId,reboundWorkspaceCount:plan.workspaces.length,
    preservedBlockedWorkspaces:plan.workspaces.filter(w=>w.transitionStatus==='invalid-preserved').map(w=>({workspaceId:w.workspaceId,reason:w.transitionFailureCode})),
    evaluationPoliciesChanged:false,sourcePoliciesChanged:false,modelsChanged:false,activationTimesChanged:false,queuesChanged:false,
-   loadedRuntimeVerified:false};
+   loadedRuntimeVerified:false,...(plan.inactiveWorkspaces?.length?{inactiveWorkspaceCount:plan.inactiveWorkspaces.length}:{})};
   immutable(completedPath,result);if(options.fault?.point==='after_completed')failure('CODE_REBIND_FAULT_INJECTED');return result;
  }finally{release();}
 }

@@ -207,9 +207,16 @@ The reviewed `engram.code-only-plugin-release-attestation.v1` input includes:
 
 - exact from/to plugin digests and complete configured workspace IDs;
 - explicit approval actor/time/reason;
-- `allowedChangedSurfaces: ["runtime-adapter", "ledger-purge-guard"]`, or the
-  profile-aware code release `['runtime-adapter',
-  'execution-profile-code-compatibility']`;
+- `allowedChangedSurfaces`: declare the reviewed changes once each, in any
+  order. Unknown or repeated names fail closed. Keep the same list order once
+  signed or hashed. The legacy runtime-adapter + ledger-purge-guard pair
+  remains exclusive. Otherwise include execution-profile-code-compatibility
+  and at least one of runtime-adapter or opt-in-telegram-peer-bindings;
+  the latter requires no active v7 projection. For workspace-resolution
+  also include runtime-adapter and use --from-openclaw on both steps.
+  Example: `["runtime-adapter","workspace-resolution","opt-in-telegram-peer-bindings","execution-profile-code-compatibility"]`.
+  Checks accumulate at planning, publication and resume. This is an operator
+  declaration, not automatic diff analysis or permission to migrate policy.
 - `unchanged: { evaluator: true, model: true, sourcePolicy: true,
   authority: true, consumerSemantics: true }`.
 

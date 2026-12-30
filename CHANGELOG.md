@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Memory Observation:** combined code-only releases now validate the
+  declared changes independent of order. Workspace resolution changes
+  require fresh OpenClaw inventory. The exclusive purge pair is unchanged.
+
 - **Memory Observation:** resolve configured workspaces through the host.
   Rebind adds `--from-openclaw` and uses v2 plans for host inventory or
   inactive exceptions. Legacy inactive plans require review before resume;

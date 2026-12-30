@@ -266,3 +266,24 @@ test('host inventory without exclusions also rechecks paths on apply and resume'
  f.planInput.configuredWorkspaces=original;
  expect(f.apply(plan).reboundWorkspaceCount).toBe(2);
 });
+
+test('combined release requires fresh host resolution independent of declaration order',()=>{
+ const f=fixture();
+ f.a.allowedChangedSurfaces=['workspace-resolution','execution-profile-code-compatibility','runtime-adapter','opt-in-telegram-peer-bindings'];
+ expect(f.plan).toThrow('CODE_REBIND_HOST_INVENTORY_REQUIRED');
+ const plan=planCodeOnlyPluginRebind({...f.planInput,hostResolved:true});
+ f.install();
+ const downgraded={...plan};delete downgraded.hostResolved;
+ const {planId,...body}=downgraded;downgraded.planId=sha256(body as any);
+ expect(()=>f.apply(downgraded)).toThrow('CODE_REBIND_HOST_INVENTORY_REQUIRED');
+ expect(f.apply(plan).reboundWorkspaceCount).toBe(2);
+});
+test('unknown, repeated and underspecified changes cannot authorize a release',()=>{
+ const f=fixture();
+ for(const list of [[],['runtime-adapter'],['runtime-adapter','ledger-purge-guard','other'],
+  ['runtime-adapter','runtime-adapter','execution-profile-code-compatibility'],
+  ['opt-in-telegram-peer-bindings','ledger-purge-guard'],['workspace-resolution','execution-profile-code-compatibility'],
+  ['runtime-adapter','ledger-purge-guard','workspace-resolution']]){
+  expect(()=>planCodeOnlyPluginRebind({...f.planInput,hostResolved:true,attestation:{...f.a,allowedChangedSurfaces:list as any}})).toThrow('CODE_REBIND_ATTESTATION_INVALID');
+ }
+});

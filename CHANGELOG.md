@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **fix(memory): support explicitly inactive workspaces in code-only rebind.**
+  Opt in with an exact inactive workspace list while preserving complete fleet
+  equality and checking actual configuration again at apply. Only absence of
+  the observation state directory qualifies; existing or disabled Workers,
+  symlinks, new state and changed workspace assignments fail closed. No plugin runtime,
+  memory authority or default deployment behavior changes.
+
 - **fix(openclaw)** — Support both the current and legacy prompt permission
   names in the context delivery rollout. The dashboard integration was
   removed from the standard plugins. Deployments using it should keep their

@@ -172,7 +172,9 @@ function tickCompletionFeeds(api: any): Promise<void> {
   return work;
 }
 
+let serviceStarted = false;
 function stopService(): Promise<void> {
+  serviceStarted = false;
   generation.abort();
   startWork = null;
   if (completionTimer) clearInterval(completionTimer);
@@ -718,6 +720,16 @@ export default definePluginEntry({
   name: "Engram memory observation",
   description: "Captures trusted turns, evaluates strict episodic candidates, and supports exact-session or bounded agent-family daily-note canaries.",
   register(api: any) {
+    // Never re-hash the on-disk entry here: staging may have replaced it.
+    api.registerGatewayMethod?.("engram.observation.runtime", ({ params, respond }: any) => {
+      if (typeof params?.nonce !== "string" || !/^[a-f0-9]{32}$/.test(params.nonce)) {
+        return respond(false, undefined, { code: "INVALID_REQUEST", message: "Invalid nonce" });
+      }
+      respond(true, {
+        schema: "engram.observation.runtime.v1", nonce: params.nonce,
+        loadedDigest: PLUGIN_DIGEST, serviceStarted,
+      });
+    }, { scope: "operator.read" });
     api.registerService({
       id: "engram-memory-observation-evaluator",
       start: () => {
@@ -737,6 +749,7 @@ export default definePluginEntry({
             wakeEpisodicEvaluation(api, runtimeSessionKey);
             wakeDailyNoteCanary(api, runtimeSessionKey);
           }
+          if (!signal.aborted) serviceStarted = true;
         })();
         startWork = work;
         void work.catch(() => { if (generation.signal === signal) void stopService(); });

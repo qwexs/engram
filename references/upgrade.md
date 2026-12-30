@@ -55,3 +55,16 @@ divergent file or resume jobs until host state and artifact identities are
 known. An ambiguous pause or resume, lost barrier, or process crash is not
 an automatic rollback. Reconcile under the same run ID before releasing
 the lock. Natural traffic and the next Worker run are separate live checks.
+
+## Gateway runtime probe (read only)
+
+From the candidate run `bun scripts/upgrade-runtime-probe.ts <expected-gateway-url> <expected-sha256:digest>`
+with the intended OpenClaw profile. The adapter can import probeRuntime for
+check, stage (old digest), and verify (target or rollback digest).
+The operator.read RPC echoes a fresh nonce and returns the entry digest
+captured at module evaluation plus service startup state. A missing method,
+wrong endpoint, failed startup or unexpected digest must block progression.
+The original release must already support this RPC; bootstrap older hosts
+separately under supervised maintenance. Never substitute installed bytes.
+This does not prove worker drain, capture pause, fleet health or rollback
+readiness and is not by itself an ENGRAM_UPGRADE_HOST executable.

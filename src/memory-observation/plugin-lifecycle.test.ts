@@ -31,10 +31,10 @@ async function fixture() {
  }]});
  expect(result.success).toBe(true);
  const bundle=join(root,'plugin.mjs');writeFileSync(bundle,await result.outputs[0]!.text());
- const plugin=await import(bundle);let service:any;const warnings:string[]=[];
- const api={config:{agents:{entries:[]}},runtime:{},logger:{warn:(s:string)=>warnings.push(s),info(){}},on(){},registerService(s:any){service=s;}};
+ const plugin=await import(bundle);let service:any,rpc:any;const warnings:string[]=[];
+ const api={registerGatewayMethod(name:string,handler:any,options:any){rpc={name,handler,options};},config:{agents:{entries:[]}},runtime:{},logger:{warn:(s:string)=>warnings.push(s),info(){}},on(){},registerService(s:any){service=s;}};
  plugin.default.register(api);
- return {root,plugin,service,api,warnings,async close(){await service.stop();rmSync(root,{recursive:true,force:true});}};
+ return {root,plugin,service,api,warnings,rpc,bundle,async close(){await service.stop();rmSync(root,{recursive:true,force:true});}};
 }
 
 for(const stage of ['startup-read','periodic-read','revalidate'] as const) test(`stop fences ${stage}, preserves durable pending, and permits clean restart`,async()=>{
@@ -133,4 +133,31 @@ test('stop during expiry cannot remove pending or publish an unresolved receipt'
   expiry.resolve('done');for(let i=0;i<10;i++) await Promise.resolve();
   expect(feed.status().pending).toBe(1);expect(readdirSync(root).filter(p=>p.startsWith('unresolved-'))).toHaveLength(0);
  } finally {expiry.resolve('done');rmSync(root,{recursive:true,force:true});}
+});
+
+import { createHash } from 'node:crypto';
+import { checkRuntime } from '../../scripts/upgrade-runtime-probe.ts';
+
+test('runtime probe identifies loaded bytes across staging and rejects stale or stopped replies', async()=>{
+ const f=await fixture();
+ try {
+  expect(f.rpc.name).toBe('engram.observation.runtime');
+  expect(f.rpc.options.scope).toBe('operator.read');
+  const nonce='a'.repeat(32);
+  const old='sha256:'+createHash('sha256').update(readFileSync(f.bundle)).digest('hex');
+  function query(value=nonce) {
+   let reply:any;
+   f.rpc.handler({params:{nonce:value},respond:(ok:boolean,data:any)=>{reply=ok?data:false;}});
+   return reply;
+  }
+  expect(query('bad')).toBe(false);
+  expect(()=>checkRuntime(query(),nonce,old)).toThrow();
+  await f.service.start();
+  writeFileSync(f.bundle,'staged');
+  expect(checkRuntime(query(),nonce,old).loadedDigest).toBe(old);
+  expect(()=>checkRuntime(query(),'b'.repeat(32),old)).toThrow();
+  expect(()=>checkRuntime(query(),nonce,'sha256:'+'1'.repeat(64))).toThrow();
+  await f.service.stop();
+  expect(()=>checkRuntime(query(),nonce,old)).toThrow();
+ } finally {await f.close();}
 });

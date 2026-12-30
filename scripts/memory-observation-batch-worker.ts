@@ -15,6 +15,7 @@ import { resolveQmdContext } from "../src/qmd/context.ts";
 import { tmpdir } from "node:os";
 import { memoryBatchIsIdle } from "../src/memory-observation/idle-preflight.ts";
 import { acquireProcessLease } from "../src/memory-observation/process-lease.ts";
+import { observationBundle } from "./upgrade-bundle.ts";
 import { workerHostRoutes } from "./worker-host-routes.ts";
 import { consumeTopicDomainReceipts } from "../src/memory-observation/domain-consumer.ts";
 import { createHash } from "node:crypto";
@@ -51,21 +52,12 @@ function readJson(path: string): any {
 
 async function sourcePluginDigest(repository: string): Promise<`sha256:${string}`> {
   const previous = process.cwd();
-  let build: Awaited<ReturnType<typeof Bun.build>>;
   try {
     process.chdir(repository);
-    build = await Bun.build({
-      entrypoints: ["./integrations/openclaw-memory-observation/index.ts"],
-      target: "node",
-      format: "esm",
-      external: ["openclaw/plugin-sdk/core", "openclaw/plugin-sdk/session-transcript-runtime"],
-      minify: false,
-      sourcemap: "none",
-      write: false,
-    });
+    return `sha256:${createHash("sha256").update(await observationBundle()).digest("hex")}`;
+  } catch (cause) {
+    throw new Error("memory observation plugin build failed", {cause});
   } finally { process.chdir(previous); }
-  if (!build!.success || build!.outputs.length !== 1) throw new Error("memory observation plugin build failed");
-  return `sha256:${createHash("sha256").update(Buffer.from(await build!.outputs[0]!.arrayBuffer())).digest("hex")}`;
 }
 
 const compactSummary = process.argv.length === 5 && process.argv[4] === "--summary";

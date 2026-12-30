@@ -363,6 +363,8 @@ bun skills/engram/scripts/memory-contradict.js --fact "Uses Node.js" --entity "p
 
 ## Session Recording
 
+Memory Observation skips the entire inbound message when its first non-whitespace character is `/`, including command arguments and leading absolute paths. Mentioning `/new` inside a sentence is ordinary input. Do not backfill commands as Events or Decisions. Session reset and handover hooks still run independently.
+
 Workspace AGENTS.md owns operational capture policy. For an active observer-owned binding, Memory Worker saves Events/Decisions: do not duplicate those sections, wait for the worker, or read this skill merely to finish a reply. This also applies to compaction and memory-flush. Learnings and handover remain selective foreground operations. For sessions without an active observer binding, use the foreground recording rules below with an explicit absolute workspace and trusted canonical session key.
 
 The following two-level recording fallback applies only to foreground-owned sections:

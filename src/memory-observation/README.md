@@ -27,6 +27,9 @@ not healthy idle, and flow through the CLI and fleet reporting.
   AWS, Slack, private-key, assignment, and credential-URI forms) and
   fail-closed denial of raw tool outcomes, media, and attachments;
 - crash-safe no-replace publication with idempotent reconciliation;
+- exclusion of slash-prefixed messages before capture, even on ordinary
+  conversation keys. The first non-whitespace character controls the whole
+  message. Existing checkpoints and command lifecycle hooks are unchanged;
 - atomic pre-admission checkpoints from the first accepted `message_received`
   hook, restart-safe correlation across persisted/run/completion stages, and
   immutable content-free terminal gap receipts for unrecoverable candidates;

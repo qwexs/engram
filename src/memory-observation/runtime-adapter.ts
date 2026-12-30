@@ -289,6 +289,8 @@ export class OpenClawObservationRuntimeAdapter {
       .some(id => id !== undefined && id !== binding.expectedAccountId)) {
       throw new RuntimeAdapterError("IDENTITY_CONFLICT", "account does not match the configured direct peer");
     }
+    // Commands can arrive on the ordinary conversation key without a subsequent user turn.
+    if (extractText(event, 1) === "/") return { status: "ignored", reason: "slash_command" };
     const inboundRunId = sharedOptionalToken("runId", event.runId, context.runId);
     const bindingFingerprint = this.bindingFingerprint(binding);
     const scope: TrustedCompletedTurn["scope"] = {
@@ -447,6 +449,7 @@ export class OpenClawObservationRuntimeAdapter {
       throw new RuntimeAdapterError("AMBIGUOUS_TURN", "multiple durable inbound turns match one persisted turn");
     }
     const pending = this.pending.get(candidateId) ?? (durablePending[0] ? this.pendingFromCheckpoint(durablePending[0]) : null);
+    if (!pending && userText.startsWith("/")) return { status: "ignored", reason: "slash_command" };
     if (!pending) throw new RuntimeAdapterError("TURN_NOT_FOUND", "persisted user turn has no trusted inbound capture");
     if (pending.channel !== transportChannel || pending.messageId !== messageId
       || (binding.expectedActorId && pending.actorId !== binding.expectedActorId)) {
@@ -612,6 +615,8 @@ export class OpenClawObservationRuntimeAdapter {
     }
     if (sourceTurnId) {
       const exact = [...candidates.values()].filter(turn => turn.sourceTurnId === sourceTurnId);
+      if (!exact.length && typeof event.currentUserMessage === "string" && event.currentUserMessage.trimStart().startsWith("/"))
+        return { status: "ignored", reason: "slash_command" };
       if (exact.length !== 1) throw new RuntimeAdapterError("TURN_NOT_FOUND", "current host source has no exact live persisted capture");
       const checkpoint = this.admissionStore?.readCheckpoint(exact[0]!.candidateId);
       if (checkpoint && (checkpoint.stage !== "persisted" || Date.parse(checkpoint.expiresAt) <= now.getTime()))

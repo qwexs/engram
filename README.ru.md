@@ -1,6 +1,6 @@
 # Engram
 
-[Проверка и обновление подготовленного релиза Memory Observation: `engram upgrade`](references/upgrade.md).
+[Memory Observation (systemd или отдельный процесс): проверка — `engram upgrade`, установка подготовленного релиза — `engram upgrade --apply`](references/upgrade.md).
 
 **[English](README.md)** · **[Русский](README.ru.md)**
 

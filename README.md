@@ -1,6 +1,6 @@
 # Engram
 
-[Check or coordinate a staged Memory Observation release: `engram upgrade`](references/upgrade.md).
+[Memory Observation (systemd or foreground): check with `engram upgrade`, install a staged release with `engram upgrade --apply`](references/upgrade.md).
 
 **[English](README.md)** · **[Русский](README.ru.md)**
 

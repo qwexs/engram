@@ -8,6 +8,7 @@ import type { CodeOnlyRebindPlan } from "../memory-observation/code-only-plugin-
 export const upgradeHelp = `Usage: engram upgrade [--apply] [--json]
   Check the staged Memory Observation release. Only --apply changes live state.
   Set OPENCLAW_STATE_DIR and ENGRAM_RELEASE_DIR; --apply also needs ENGRAM_UPGRADE_HOST.
+  For systemd set ENGRAM_SYSTEMD_UNIT and run outside the target unit.
   See references/upgrade.md for the deployment contract.\n`;
 
 type Plan = CodeOnlyRebindPlan;

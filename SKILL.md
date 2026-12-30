@@ -1,11 +1,20 @@
 ---
 name: "engram"
-description: "Engram memory operations and OLL rule replies: для агента, только здесь, для группы, отменить."
+description: "Engram memory operations, staged upgrades (systemd or foreground), and OLL rule replies: для агента, только здесь, для группы, отменить."
 ---
 
 # Engram Memory System
 
-[Check or coordinate a staged Memory Observation release: `engram upgrade`](references/upgrade.md).
+## Staged upgrades
+
+For an explicit Memory Observation release request, read [upgrade.md](references/upgrade.md).
+Use the isolated reviewed candidate outside the target service. For a systemd
+installation select ENGRAM_SYSTEMD_UNIT; never start a second supervisor.
+Run `engram upgrade --json`; require `ready`, not `plan-only-no-host`.
+Only on authorized apply with ingress and other writers drained, run
+`engram upgrade --apply --json`. Require `complete` plus normal service,
+cron and fleet read-back. A rollback is not success. On exit 8 retain the
+lock and reconcile. Never silently bootstrap an old runtime without its RPC.
 
 > Repository-owned source. Changes require an explicit maintenance request.
 > [Package version](package.json) can span multiple builds. Identify the running

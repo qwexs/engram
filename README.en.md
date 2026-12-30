@@ -1,6 +1,6 @@
 # Engram documentation moved
 
-[Check or coordinate a staged Memory Observation release: `engram upgrade`](references/upgrade.md).
+[Memory Observation (systemd or foreground): check with `engram upgrade`, install a staged release with `engram upgrade --apply`](references/upgrade.md).
 
 English is now the primary project documentation: **[README.md](README.md)**.
 

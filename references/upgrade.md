@@ -19,6 +19,55 @@ the live checkout must own the operation.
   The Linux foreground adapter below is opt-in. It cannot adopt an existing
   daemon. Do not use test receipts to enable production.
 
+## Linux systemd (one existing service)
+
+Do not run the foreground supervisor. Invoke the candidate CLI externally
+(e.g. a separate one-shot service as the same unprivileged user), never
+inside the target cgroup. The CLI must survive Gateway shutdown. systemd
+owns the process throughout. The per-phase driver persists private state in
+the run directory and validates the unit, plan, config and previous bytes.
+
+**Before the first upgrade:** both immutable releases must have the
+maintenance-aware RPC, the same plugin metadata and a reproducible bundle.
+The Worker source must be an absolute symlink to the current release.
+If the old plugin lacks the RPC, first perform a separately approved offline
+bootstrap with the [rebind operator](memory-recovery-operators.md), verify
+the normal RPC and restore jobs. Do not treat installed bytes as runtime
+evidence. Do not use this command to bootstrap itself.
+
+Use the same state, local loopback port and authenticated CLI profile as the
+service. Set OPENCLAW_CONFIG_PATH to OPENCLAW_STATE_DIR/openclaw.json,
+OPENCLAW_GATEWAY_PORT to the numeric port, ENGRAM_LIVE_LINK to the source
+symlink, ENGRAM_SYSTEMD_UNIT to the full service name and ENGRAM_UPGRADE_HOST
+to the candidate's absolute scripts/openclaw-upgrade-host.py. Use trusted
+PATH, Python 3, Bun and noninteractive permission for only
+`sudo -n systemctl stop UNIT` and `sudo -n systemctl start UNIT`.
+
+Use a system service with a single main Gateway process, User matching the
+operator, KillMode=control-group, cgroup v2, and no competing activators.
+Configure its **last** EnvironmentFile as follows, substituting the absolute
+state path (not an environment variable), then reload unit definitions:
+
+```ini
+[Service]
+EnvironmentFile=-/absolute/state/engram-upgrades/maintenance.env
+```
+
+Only the service account may write this directory. The file is absent in
+normal operation. During verification it sets OPENCLAW_SKIP_CRON=1 and a
+run-bound ENGRAM_UPGRADE_MAINTENANCE to suppress observation hooks.
+This does **not** disable messaging channels. Externally drain and block
+all ingress, external jobs, config and enrollment changes throughout;
+require full cron visibility (at most 100 jobs). Do not apply to a live
+messaging profile without this barrier. The command does not queue traffic.
+
+Run `engram upgrade --json` then, only on `ready`, run
+`engram upgrade --apply --json`. Verify normal service, schedules and
+loaded digest after `complete`. On interruption keep ingress closed;
+inspect systemd.json, systemd-old.js, systemd-new.js, maintenance.env and
+the reconciliation evidence below. Do not remove the marker to force
+a normal start. A start/stop timeout is ambiguous, not permission to retry.
+
 ## Linux foreground adapter
 
 This is an offline, code-only switch, not a zero-downtime update. Use a

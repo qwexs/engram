@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Support an existing Linux systemd service for staged Memory Observation
+  upgrades. The driver uses per-run state, not a second resident supervisor.
+  Requires an external invocation, a prepared unit and maintenance-aware RPC.
+
 - Add `engram upgrade` for staged Memory Observation preflight and host-adapter-backed apply, verification and guarded rollback. See [requirements](references/upgrade.md).
 
 - **Memory Observation:** combined code-only releases now validate the

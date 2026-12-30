@@ -259,7 +259,11 @@ def supervise():
 
 builder = Path(__file__).resolve().with_name("upgrade-bundle.ts")
 if __name__ == "__main__":
-    if sys.argv[1:] == ["supervise", "--exclusive-drained-profile"]:
+    if os.getenv("ENGRAM_SYSTEMD_UNIT"):
+        sys.dont_write_bytecode = True
+        from upgrade_systemd import dispatch
+        print(json.dumps(dispatch(sys.modules[__name__], sys.argv[1:], os.environ["ENGRAM_SYSTEMD_UNIT"])))
+    elif sys.argv[1:] == ["supervise", "--exclusive-drained-profile"]:
         supervise()
     else:
         with socket.socket(socket.AF_UNIX) as client:

@@ -238,7 +238,17 @@ bun scripts/memory-observation-code-only-plugin-rebind.ts apply \
 ```
 
 The manifest supplies `workspaces: [{id, path}]` (or the supported registry
-wrapper). `OPENCLAW_STATE_DIR` comes from the deployment's managed environment;
+wrapper). The optional `inactiveWorkspaceIds` attestation field explicitly
+lists configured workspaces that the operator has verified were never admitted to Memory Observation.
+Include them in the manifest and active config, separately from
+`exactWorkspaceIds`. Only absence of the entire
+`memory-state/memory-observation` directory qualifies; an empty, disabled,
+previously provisioned or symlinked state does not. No file is written in an
+inactive workspace. Apply must read the actual active config again with
+`--config /absolute/private/active-config.json` when this option is used.
+The full fleet and paths must still match, and any newly appearing observation
+state stops publication or crash resume. Without the option, every configured
+workspace must still have an active projection, as before. `OPENCLAW_STATE_DIR` comes from the deployment's managed environment;
 no secret is copied to arguments or explicit environment values. Apply requires
 installed target bytes, the matching source digest and an actual parent-owned
 maintenance barrier. The acknowledgement flag does not pause workers itself.

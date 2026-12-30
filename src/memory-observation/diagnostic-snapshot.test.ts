@@ -42,3 +42,27 @@ for (const mode of ["stable","edit","replace","remove","arrival","corrupt"]) {
     } finally { rmSync(dir,{recursive:true,force:true}); }
   });
 }
+
+for (const churn of [false,true]) test("bounded replay of heavily reused rows; continuous changes="+churn,()=>{
+  let generation=0, loads=0, passes=0;
+  const result=diagnosticSnapshot(()=>{loads++;return generation;},get=>{
+    passes++;
+    let last=0;
+    for(let i=0;i<24;i++)last=get("queue");
+    if(passes===1||(churn&&passes===2))generation++;
+    return last;
+  });
+  expect(result).toBe(generation);
+  expect(passes).toBe(churn?3:2);
+  expect(loads).toBe(churn?28:4);
+});
+
+test("a failed content verification goes directly to fresh reads",()=>{
+  let loads=0;
+  const result=diagnosticSnapshot(()=>{if(++loads===2)throw Error("unreadable");return loads;},get=>{
+    let last=0;
+    for(let i=0;i<8;i++)last=get("queue");
+    return last;
+  });
+  expect(result).toBe(10);
+});

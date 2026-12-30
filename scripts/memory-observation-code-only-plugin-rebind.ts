@@ -30,18 +30,13 @@ function configuredWorkspaces(){
  return Object.entries(entries).map(([workspaceId,e]:[string,any])=>({workspaceId,workspace:absoluteWorkspace(e.workspace)}));
 }
 const repository=resolve(import.meta.dir,'..');
+import {observationBundle} from './upgrade-bundle.ts';
 async function sourceDigest(){
  const previous=process.cwd();
- let result:Awaited<ReturnType<typeof Bun.build>>;
- try{
-  // Bun emits source-path comments relative to cwd. Release identity must use
-  // the same canonical repository root as the Worker, not the caller's cwd.
+ try {
   process.chdir(repository);
-  result=await Bun.build({entrypoints:['./integrations/openclaw-memory-observation/index.ts'],target:'node',format:'esm',
-   external:['openclaw/plugin-sdk/core','openclaw/plugin-sdk/session-transcript-runtime'],minify:false,sourcemap:'none',write:false});
- }finally{process.chdir(previous);}
- if(!result.success||result.outputs.length!==1)throw Error('CODE_REBIND_SOURCE_BUILD_FAILED');
- return `sha256:${createHash('sha256').update(Buffer.from(await result.outputs[0]!.arrayBuffer())).digest('hex')}` as const;
+  return `sha256:${createHash('sha256').update(await observationBundle()).digest('hex')}` as const;
+ } finally {process.chdir(previous);}
 }
 if(command!=='plan'&&command!=='apply')throw Error('usage: plan --attestation <json> --workspace-manifest <json> (--config <active-config> | --from-openclaw) --plan-out <path> | apply --plan <json> --journal-root <path> --maintenance-barrier-id <id> --ack-workers-paused [--from-openclaw | --config <active-config> for inactive workspaces]');
 const sourcePluginDigest=await sourceDigest();

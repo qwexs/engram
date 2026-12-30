@@ -720,6 +720,7 @@ export default definePluginEntry({
   name: "Engram memory observation",
   description: "Captures trusted turns, evaluates strict episodic candidates, and supports exact-session or bounded agent-family daily-note canaries.",
   register(api: any) {
+    const maintenance = process.env.ENGRAM_UPGRADE_MAINTENANCE || null;
     // Never re-hash the on-disk entry here: staging may have replaced it.
     api.registerGatewayMethod?.("engram.observation.runtime", ({ params, respond }: any) => {
       if (typeof params?.nonce !== "string" || !/^[a-f0-9]{32}$/.test(params.nonce)) {
@@ -727,9 +728,10 @@ export default definePluginEntry({
       }
       respond(true, {
         schema: "engram.observation.runtime.v1", nonce: params.nonce,
-        loadedDigest: PLUGIN_DIGEST, serviceStarted,
+        loadedDigest: PLUGIN_DIGEST, serviceStarted, maintenance, pid: process.pid,
       });
     }, { scope: "operator.read" });
+    if (maintenance) return; // No service, timers, enrollment or capture hooks.
     api.registerService({
       id: "engram-memory-observation-evaluator",
       start: () => {

@@ -42,6 +42,8 @@ export function transition(plan: Plan, host: Host, publish: () => void, mark: (p
       throw contextError("Host has not confirmed the maintenance barrier.");
     return r;
   };
+  const unchangedRuntime = (r: Record<string, unknown>) => r.stopped === true
+    ? r.lastLoadedDigest === old && r.loadedDigest === undefined : r.loadedDigest === old;
   const verify = (expected: string) => {
     const r = barrier("verify");
     if (r.loadedDigest !== expected || r.sourceDigest !== expected || r.healthy !== true ||
@@ -51,12 +53,12 @@ export function transition(plan: Plan, host: Host, publish: () => void, mark: (p
   let paused = false, releasing = false, publishing = false;
   try {
     mark("pause");
-    if (barrier("pause").loadedDigest !== old || digest(plan.installedPluginPath) !== old)
+    if (!unchangedRuntime(barrier("pause")) || digest(plan.installedPluginPath) !== old)
       throw contextError("Source changed during pause.");
     paused = true;
     verifyFiles(plan, "before");
     mark("stage");
-    if (barrier("stage").loadedDigest !== old || digest(plan.installedPluginPath) !== next)
+    if (!unchangedRuntime(barrier("stage")) || digest(plan.installedPluginPath) !== next)
       throw contextError("Host did not stage without activation.");
     mark("rebind");
     publishing = true;

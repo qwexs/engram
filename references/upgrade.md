@@ -16,8 +16,45 @@ the live checkout must own the operation.
 - `engram upgrade --apply` repeats preflight and coordinates publication.
   Use --json for automation; require phase complete, not just status zero.
   Keep maintenance isolated until the old or new runtime is verified.
-  This command does not implement a production host adapter. Do not use
-  test receipts to enable production.
+  The Linux foreground adapter below is opt-in. It cannot adopt an existing
+  daemon. Do not use test receipts to enable production.
+
+## Linux foreground adapter
+
+This is an offline, code-only switch, not a zero-downtime update. Use a
+dedicated, drained, loopback-only Gateway profile under a single supervisor.
+Block ingress (including local writes), enrollment, manual runs, config changes,
+external Workers, detached jobs and competing service managers independently
+until completion. The adapter does not buffer inbound events or control other
+services. Do not run it alongside systemd or on an active messaging profile.
+It assumes all scheduled Workers belong to this Gateway, a fully visible cron
+inventory (up to 100), and trusted operator-only files. No forced shutdown.
+
+Both releases need the maintenance-aware RPC, a reproducible Bun bundle and
+identical plugin metadata. Use immutable, separate release directories. Set
+ENGRAM_LIVE_LINK to the absolute symlink through which Workers use the old
+release. A direct checkout or older plugin needs a separate supervised
+bootstrap. Set OPENCLAW_CONFIG_PATH to OPENCLAW_STATE_DIR/openclaw.json
+and OPENCLAW_GATEWAY_PORT to the profile's numeric port. Use the same
+profile, auth and trusted PATH for both processes; keep the supervisor
+outside the live link. Python 3 and Bun are required.
+
+1. Set ENGRAM_UPGRADE_HOST to the absolute candidate path of
+   scripts/openclaw-upgrade-host.py. Start the persistent owner with
+   `"$ENGRAM_UPGRADE_HOST" supervise --exclusive-drained-profile`. This
+   starts the normal Gateway. Wait for readiness before running the CLI.
+2. Run the preflight and apply commands above from that same candidate.
+   The owner pins the plan, process group, config digest and cron inventory.
+   It snapshots the old plugin and retains the original release directory.
+   It stops the Gateway, verifies process group exit, atomically replaces
+   each of the entry and source link under the barrier, and allows rebind.
+3. Maintenance boot sets OPENCLAW_SKIP_CRON=1 and binds the probe to the
+   run ID. The observation plugin registers neither capture nor timers.
+   Resume starts a normal process and verifies service startup, digest and
+   job revisions, enabled states and schedules before reporting success.
+   Keep the supervisor running; terminating it stops its Gateway. On a
+   retained lock inspect host.json, previous.js, gateway.log and receipts.
+   Never assume restarting the owner resumes an interrupted transaction.
 
 ## Trusted deployment adapter
 
@@ -34,10 +71,10 @@ must not allow an abandoned operation to complete after fence.
    report actual loadedDigest and sourceDigest, not the desired values.
 2. pause: snapshot enabled jobs, schedules and original source/plugin bytes;
    pause workers, capture and config/enrollment changes and drain active runs.
-   Report loadedDigest. From pause through verify, every response must include
+   Report loadedDigest, or stopped:true and lastLoadedDigest when offline. From pause through verify, every response must include
    quiescent:true, activeWorkers:0 and capturePaused:true.
 3. stage: install matching candidate bytes and switch source under the
-   barrier without activation. Report old loadedDigest. Engram then performs
+   barrier without activation. Report the same running or stopped proof. Engram then performs
    its own host-resolved rebind with fresh fleet checks and a private journal.
 4. activate: load target under the barrier. verify: return healthy:true and
    actual loadedDigest and sourceDigest. The coordinator also reads installed

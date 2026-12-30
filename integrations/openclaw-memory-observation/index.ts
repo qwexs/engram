@@ -728,7 +728,7 @@ export default definePluginEntry({
       }
       respond(true, {
         schema: "engram.observation.runtime.v1", nonce: params.nonce,
-        loadedDigest: PLUGIN_DIGEST, serviceStarted, maintenance, pid: process.pid,
+        loadedDigest: PLUGIN_DIGEST, serviceStarted, maintenance, pid: process.pid, captureRegistered: !maintenance,
       });
     }, { scope: "operator.read" });
     if (maintenance) return; // No service, timers, enrollment or capture hooks.

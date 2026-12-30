@@ -161,3 +161,22 @@ test('runtime probe identifies loaded bytes across staging and rejects stale or 
   expect(()=>checkRuntime(query(),nonce,old)).toThrow();
  } finally {await f.close();}
 });
+
+test('maintenance boot exposes a run-bound probe without capture or background services',async()=>{
+ const saved=process.env.ENGRAM_UPGRADE_MAINTENANCE;
+ const f=await fixture();
+ try {
+  process.env.ENGRAM_UPGRADE_MAINTENANCE='test-run';
+  const unexpected=()=>{throw Error('capture registered');};
+  let rpc:any;
+  f.plugin.default.register({registerGatewayMethod(_name:string,handler:any){rpc=handler;},
+    registerService:unexpected,on:unexpected});
+  let reply:any;
+  rpc({params:{nonce:'a'.repeat(32)},respond:(_:boolean,data:any)=>{reply=data;}});
+  expect(reply).toMatchObject({maintenance:'test-run',serviceStarted:false,captureRegistered:false});
+ } finally {
+  if(saved===undefined)delete process.env.ENGRAM_UPGRADE_MAINTENANCE;
+  else process.env.ENGRAM_UPGRADE_MAINTENANCE=saved;
+  await f.close();
+ }
+});

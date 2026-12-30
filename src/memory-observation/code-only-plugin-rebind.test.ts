@@ -1,5 +1,5 @@
 import {afterEach,expect,test} from 'bun:test';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,existsSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {sha256,type Digest} from './ledger.ts';
@@ -56,7 +56,7 @@ function fixture(options:{invalid?:boolean;noTransition?:boolean;mainAuthorityEx
  if(options.invalid){const path=join(workspaces[1]!.workspace,'memory-state/memory-observation/model-transition.json');a.preserveInvalidTransition={workspaceId:'gamma',originalFileDigest:sha256(readFileSync(path,'utf8')),failureCode:'MODEL_TRANSITION_IDENTITY_CHANGED'};}
  const planInput={attestation:a,workspaces,configuredWorkspaces:workspaces,installedPluginPath,sourcePluginDigest:toPluginDigest,now};
  const plan=()=>planCodeOnlyPluginRebind(planInput);
- const apply=(plan:CodeOnlyRebindPlan,fault?:CodeOnlyRebindFault)=>applyCodeOnlyPluginRebind({plan,journalRoot:join(root,'journal'),sourcePluginDigest:toPluginDigest,workersPaused:true,maintenanceBarrierId:'existing-workers-paused',now,fault});
+ const apply=(plan:CodeOnlyRebindPlan,fault?:CodeOnlyRebindFault)=>applyCodeOnlyPluginRebind({plan,journalRoot:join(root,'journal'),sourcePluginDigest:toPluginDigest,workersPaused:true,maintenanceBarrierId:'existing-workers-paused',configuredWorkspaces:planInput.configuredWorkspaces,now,fault});
  const install=()=>writeFileSync(installedPluginPath,newBytes);
  return {root,plan,apply,install,planInput,a,snapshots,original,fromPluginDigest,toPluginDigest,installedPluginPath};
 }
@@ -115,6 +115,56 @@ test('rejects missing/mismatched exact fleet and configured workspace',()=>{
  expect(()=>planCodeOnlyPluginRebind({...f.planInput,configuredWorkspaces:f.planInput.configuredWorkspaces.map(w=>({...w,workspace:f.root}))})).toThrow('CODE_REBIND_WORKSPACE_MISMATCH');
 });
 
+function withInactive(){
+ const f=fixture(),w={workspaceId:'cartoon-studio',workspace:join(f.root,'cartoon-studio')};
+ mkdirSync(w.workspace);
+ f.a.inactiveWorkspaceIds=[w.workspaceId];
+ f.planInput.workspaces=[...f.planInput.workspaces,w];
+ f.planInput.configuredWorkspaces=[...f.planInput.configuredWorkspaces,w];
+ return {...f,w};
+}
+test('explicit inactive workspace is included in complete fleet but not written',()=>{
+ const f=withInactive(),plan=f.plan();
+ expect(plan.inactiveWorkspaces).toEqual([f.w]);expect(plan.workspaces.length).toBe(2);
+ expect(plan.artifacts.every(a=>a.workspaceId!==f.w.workspaceId)).toBe(true);
+ f.install();const result=f.apply(plan);
+ expect(result.reboundWorkspaceCount).toBe(2);expect(result.inactiveWorkspaceCount).toBe(1);
+ expect(existsSync(join(f.w.workspace,'memory-state'))).toBe(false);expect(f.apply(plan)).toEqual(result);
+});
+test('inactive exemption is opt-in and cannot omit, duplicate or overlap workspace IDs',()=>{
+ const f=withInactive();
+ expect(()=>planCodeOnlyPluginRebind({...f.planInput,attestation:{...f.a,inactiveWorkspaceIds:undefined}})).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ expect(()=>planCodeOnlyPluginRebind({...f.planInput,configuredWorkspaces:f.planInput.configuredWorkspaces.slice(0,-1)})).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ for(const ids of [['alpha'],['cartoon-studio','cartoon-studio'],[]])expect(()=>planCodeOnlyPluginRebind({...f.planInput,attestation:{...f.a,inactiveWorkspaceIds:ids}})).toThrow('CODE_REBIND_ATTESTATION_INVALID');
+});
+test('inactive directory must be absent; existing disabled, partial or symlink state fails closed',()=>{
+ const f=withInactive(),state=join(f.w.workspace,'memory-state/memory-observation');
+ mkdirSync(state,{recursive:true});expect(()=>f.plan()).toThrow('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');
+ put(join(state,'projection.json'),{enabled:false});expect(()=>f.plan()).toThrow('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');
+ rmSync(state,{recursive:true});symlinkSync(join(f.root,'missing'),state);
+ expect(()=>f.plan()).toThrow('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');
+});
+test('inactive workspace cannot become active between plan and first publication',()=>{
+ const f=withInactive(),plan=f.plan();f.install();
+ put(join(f.w.workspace,'memory-state/memory-observation/projection.json'),{enabled:true});
+ expect(()=>f.apply(plan)).toThrow('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');
+ for(const [path,before] of f.original)expect(readFileSync(path,'utf8')).toBe(before);
+ expect(existsSync(join(f.root,'journal'))).toBe(false);
+});
+test('inactive exemption rechecks actual configured fleet before apply',()=>{
+ const f=withInactive(),plan=f.plan();f.install();
+ const opts={plan,journalRoot:join(f.root,'journal'),sourcePluginDigest:f.toPluginDigest,workersPaused:true as const,maintenanceBarrierId:'existing-workers-paused',now:f.planInput.now};
+ expect(()=>applyCodeOnlyPluginRebind(opts)).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ expect(()=>applyCodeOnlyPluginRebind({...opts,configuredWorkspaces:f.planInput.configuredWorkspaces.slice(0,-1)})).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ const moved=join(f.root,'other');mkdirSync(moved);
+ expect(()=>applyCodeOnlyPluginRebind({...opts,configuredWorkspaces:f.planInput.configuredWorkspaces.map(w=>w.workspaceId===f.w.workspaceId?{...w,workspace:moved}:w)})).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ for(const [path,before] of f.original)expect(readFileSync(path,'utf8')).toBe(before);
+});
+test('crash resume refuses newly provisioned inactive workspace',()=>{
+ const f=withInactive(),plan=f.plan();f.install();expect(()=>f.apply(plan,{point:'after_artifact',artifactIndex:0})).toThrow('CODE_REBIND_FAULT_INJECTED');
+ const state=join(f.w.workspace,'memory-state/memory-observation');mkdirSync(state,{recursive:true});
+ expect(()=>f.apply(plan)).toThrow('CODE_REBIND_INACTIVE_WORKSPACE_HAS_STATE');
+});
 test('invalid transition exception cannot bless a changed or different marker',()=>{
  const f=fixture({invalid:true});delete f.a.preserveInvalidTransition;expect(()=>f.plan()).toThrow('CODE_REBIND_INVALID_TRANSITION_NOT_ALLOWLISTED');
  const g=fixture({invalid:true});g.a.preserveInvalidTransition!.originalFileDigest=sha256('different-marker');expect(()=>g.plan()).toThrow('CODE_REBIND_INVALID_TRANSITION_NOT_ALLOWLISTED');
@@ -149,10 +199,10 @@ test('self-consistent forged plan cannot change model, source policy or scopes',
  }
 });
 
-test('named CLI pins canonical source bytes from an unrelated caller cwd without changing runtime',()=>{
- const f=fixture(),repository=join(import.meta.dir,'../..');
- const buildCode=`import {createHash} from 'node:crypto';const r=await Bun.build({entrypoints:['./integrations/openclaw-memory-observation/index.ts'],target:'node',format:'esm',external:['openclaw/plugin-sdk/core','openclaw/plugin-sdk/session-transcript-runtime'],minify:false,sourcemap:'none',write:false});if(!r.success||r.outputs.length!==1)throw Error('BUILD_FAILED');process.stdout.write('sha256:'+createHash('sha256').update(Buffer.from(await r.outputs[0].arrayBuffer())).digest('hex'));`;
- const build=Bun.spawnSync([process.execPath,'-e',buildCode],{cwd:repository});expect(build.exitCode).toBe(0);
+for(const inactive of [false,true])test('named CLI pins canonical source bytes and exact configured fleet; inactive='+inactive,()=>{
+ const f=inactive?withInactive():fixture(),repository=join(import.meta.dir,'../..');
+ const buildCode=`import {createHash} from 'node:crypto';const r=await Bun.build({entrypoints:['./integrations/openclaw-memory-observation/index.ts'],target:'node',format:'esm',external:['openclaw/plugin-sdk/core','openclaw/plugin-sdk/session-transcript-runtime'],minify:false,sourcemap:'none',write:false});if(!r.success||r.outputs.length!==1)throw Error('BUILD_FAILED');const bytes=Buffer.from(await r.outputs[0].arrayBuffer());await Bun.write(process.env.REBIND_TEST_BUNDLE,bytes);process.stdout.write('sha256:'+createHash('sha256').update(bytes).digest('hex'));`;
+ const bundlePath=join(f.root,'bundle.js');const build=Bun.spawnSync([process.execPath,'-e',buildCode],{cwd:repository,env:{...process.env,REBIND_TEST_BUNDLE:bundlePath}});expect(build.exitCode).toBe(0);
  const attestation={...f.a,toPluginDigest:build.stdout.toString() as Digest};
  put(join(f.root,'attestation.json'),attestation);put(join(f.root,'manifest.json'),{workspaces:f.planInput.workspaces.map(w=>({id:w.workspaceId,path:w.workspace}))});
  put(join(f.root,'config.json'),{agents:{entries:Object.fromEntries(f.planInput.workspaces.map(w=>[w.workspaceId,{workspace:w.workspace}]))}});
@@ -161,4 +211,12 @@ test('named CLI pins canonical source bytes from an unrelated caller cwd without
  expect(run.exitCode,run.stderr.toString()).toBe(0);
  expect(JSON.parse(readFileSync(planPath,'utf8')).sourcePluginDigest).toBe(attestation.toPluginDigest);
  for(const [path,before] of f.original)expect(readFileSync(path,'utf8')).toBe(before);
+ if(inactive){
+  writeFileSync(f.installedPluginPath,readFileSync(bundlePath));
+  const args=[process.execPath,join(repository,'scripts/memory-observation-code-only-plugin-rebind.ts'),'apply','--plan',planPath,'--journal-root',join(f.root,'cli-journal'),'--maintenance-barrier-id','test-maintenance','--ack-workers-paused'];
+  const missing=Bun.spawnSync(args,{cwd:f.root});expect(missing.exitCode).not.toBe(0);expect(missing.stderr.toString()).toContain('required --config');
+  const applied=Bun.spawnSync([...args,'--config',join(f.root,'config.json')],{cwd:f.root});expect(applied.exitCode,applied.stderr.toString()).toBe(0);
+  expect(JSON.parse(applied.stdout.toString()).inactiveWorkspaceCount).toBe(1);
+  expect(existsSync(join(f.root,'cartoon-studio','memory-state'))).toBe(false);
+ }
 });

@@ -48,7 +48,7 @@ export async function runCli(argv: string[], io: RunIo = {}): Promise<number> {
         : result.kind === "version"
           ? { kind: result.kind, version: result.version }
           : result.data);
-    } else if (result.kind === "help" || result.kind === "qmd-context" || result.kind === "qmd-diagnostic" || result.kind === "qmd-read" || result.kind === "qmd-recall-eval") {
+    } else if (result.kind === "upgrade" || result.kind === "help" || result.kind === "qmd-context" || result.kind === "qmd-diagnostic" || result.kind === "qmd-read" || result.kind === "qmd-recall-eval") {
       stdout(result.text);
     } else {
       stdout(`${result.version}\n`);

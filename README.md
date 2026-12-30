@@ -1,5 +1,7 @@
 # Engram
 
+[Check or coordinate a staged Memory Observation release: `engram upgrade`](references/upgrade.md).
+
 **[English](README.md)** · **[Русский](README.ru.md)**
 
 **Durable memory for long-lived agents — captured after the turn, isolated by scope, and backed by receipts.**

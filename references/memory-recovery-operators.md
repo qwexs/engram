@@ -1,5 +1,7 @@
 # Memory recovery and release operators
 
+[Check or coordinate a staged Memory Observation release: `engram upgrade`](upgrade.md).
+
 These are explicit administrative operations over trusted local state. They do
 not infer operator authority from message text, relax citations, install host
 patches, create schedulers, or declare memory restored merely because a handoff

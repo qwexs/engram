@@ -5,6 +5,8 @@ description: "Engram memory operations and OLL rule replies: для агента
 
 # Engram Memory System
 
+[Check or coordinate a staged Memory Observation release: `engram upgrade`](references/upgrade.md).
+
 > Repository-owned source. Changes require an explicit maintenance request.
 > [Package version](package.json) can span multiple builds. Identify the running
 > build by its deployed revision (release manifest or Git SHA). Check the CLI

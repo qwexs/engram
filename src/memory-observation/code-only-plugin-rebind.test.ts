@@ -287,3 +287,49 @@ test('unknown, repeated and underspecified changes cannot authorize a release',(
   expect(()=>planCodeOnlyPluginRebind({...f.planInput,hostResolved:true,attestation:{...f.a,allowedChangedSurfaces:list as any}})).toThrow('CODE_REBIND_ATTESTATION_INVALID');
  }
 });
+
+for(const scenario of ['no-host','check','success','unsupported','activation','conflict','resume'])test('upgrade CLI: '+scenario,()=>{
+ const f=fixture(),repo=join(import.meta.dir,'../..');
+ const build=Bun.spawnSync([process.execPath,'-e',`const r=await Bun.build({entrypoints:['./integrations/openclaw-memory-observation/index.ts'],target:'node',format:'esm',external:['openclaw/plugin-sdk/core','openclaw/plugin-sdk/session-transcript-runtime'],minify:false,sourcemap:'none',write:false});await Bun.write(process.argv[1],await r.outputs[0].arrayBuffer())`,join(f.root,'target')],{cwd:repo});
+ expect(build.exitCode).toBe(0);
+ const old=readFileSync(f.installedPluginPath,'utf8');
+ writeFileSync(join(f.root,'old'),old);
+ put(join(f.root,'attestation.json'),{...f.a,toPluginDigest:sha256(readFileSync(join(f.root,'target'),'utf8'))});
+ put(join(f.root,'fleet.json'),{workspaces:f.planInput.workspaces});
+ put(join(f.root,'inventory'),f.planInput.workspaces.map(w=>({id:w.workspaceId,workspace:w.workspace})));
+ const cli=join(f.root,'openclaw'),driver=join(f.root,'driver');
+ writeFileSync(cli,'#!/bin/sh\ncat inventory\n');chmodSync(cli,0o700);
+ writeFileSync(driver,`#!/usr/bin/env bun
+ import fs from 'node:fs';
+ const [phase,id,path]=process.argv.slice(2),plan=JSON.parse(fs.readFileSync(path)),mode=process.env.SCENARIO;
+ fs.appendFileSync('steps',phase+' ');
+ if(phase==='stage')fs.copyFileSync('target',plan.installedPluginPath);
+ if(phase==='rollback')fs.copyFileSync('old',plan.installedPluginPath);
+ if(phase==='activate'&&mode==='conflict')fs.writeFileSync(plan.artifacts[0].path,'external edit');
+ const current=phase==='stage'||fs.readFileSync(plan.installedPluginPath).equals(fs.readFileSync('old'))?plan.attestation.fromPluginDigest:plan.attestation.toPluginDigest;
+ console.log(JSON.stringify({id,phase,ok:!(phase==='activate'&&['activation','conflict'].includes(mode)),planId:plan.planId,
+ loadedDigest:current,sourceDigest:current,quiescent:true,capturePaused:true,activeWorkers:0,healthy:true,restored:mode!=='resume',
+ isolatedCandidate:true,deferredActivation:mode!=='unsupported',rollbackReady:true}));
+`);chmodSync(driver,0o700);
+ const state=join(f.root,'state');
+ if(scenario==='no-host'){
+  const env={...process.env,OPENCLAW_STATE_DIR:state,ENGRAM_UPGRADE_HOST:'',ENGRAM_RELEASE_DIR:f.root,PATH:f.root+':'+process.env.PATH};
+  const argv=[process.execPath,join(repo,'bin/engram'),'upgrade','--json'];
+  expect(JSON.parse(Bun.spawnSync(argv,{cwd:f.root,env}).stdout.toString()).data.phase).toBe('plan-only-no-host');
+  expect(Bun.spawnSync([...argv,'--apply'],{cwd:f.root,env}).exitCode).toBe(5);
+  expect(existsSync(join(f.root,'steps'))).toBe(false);return;
+ }
+ const r=Bun.spawnSync([process.execPath,join(repo,'bin/engram'),'upgrade','--json',...(scenario==='check'?[]:['--apply'])],
+ {cwd:f.root,env:{...process.env,OPENCLAW_STATE_DIR:state,ENGRAM_UPGRADE_HOST:driver,ENGRAM_RELEASE_DIR:f.root,SCENARIO:scenario,PATH:f.root+':'+process.env.PATH}});
+ const steps=readFileSync(join(f.root,'steps'),'utf8').trim();
+ const expected={check:'check',unsupported:'check',success:'check pause stage activate verify resume',activation:'check pause stage activate fence rollback verify resume',conflict:'check pause stage activate fence',resume:'check pause stage activate verify resume'};
+ expect(steps,r.stdout.toString()+r.stderr.toString()).toBe(expected[scenario as keyof typeof expected]);
+ const partial=['conflict','resume'].includes(scenario);
+ expect(existsSync(join(state,'engram-upgrades/active'))).toBe(partial);
+ expect(r.exitCode).toBe(partial?8:scenario==='activation'||scenario==='unsupported'?3:0);
+ if(['activation','check','unsupported'].includes(scenario)){
+  expect(readFileSync(f.installedPluginPath,'utf8')).toBe(old);
+  for(const [path,before] of f.original)expect(readFileSync(path,'utf8')).toBe(before);
+ }
+ if(scenario==='conflict')expect(readFileSync(join(f.planInput.workspaces[0]!.workspace,'memory-state/memory-observation/projection.json'),'utf8')).toBe('external edit');
+},30000);

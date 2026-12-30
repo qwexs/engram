@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `engram upgrade` for staged Memory Observation preflight and host-adapter-backed apply, verification and guarded rollback. See [requirements](references/upgrade.md).
+
 - **Memory Observation:** combined code-only releases now validate the
   declared changes independent of order. Workspace resolution changes
   require fresh OpenClaw inventory. The exclusive purge pair is unchanged.

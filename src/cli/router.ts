@@ -29,6 +29,7 @@ const GLOBAL_OPTIONS_HELP = `Global options:
 export const ROOT_HELP = `Usage: engram [global options] <command> [args]
 
 Commands:
+  upgrade [--apply]   Check or apply a staged Memory Observation release
   qmd resolve         Resolve workspace QMD context (read-only)
   qmd capabilities    Validate QMD runtime capabilities (read-only)
   qmd status          Verify the physical QMD index (read-only)
@@ -56,7 +57,8 @@ ${GLOBAL_OPTIONS_HELP}
 `;
 
 export type RoutedSuccess =
-  | { kind: "help"; command: "help" | "qmd.help"; text: string }
+  | { kind: "upgrade"; command: "upgrade"; data: Record<string, unknown>; text: string }
+  | { kind: "help"; command: "help" | "qmd.help" | "upgrade.help"; text: string }
   | { kind: "version"; command: "version"; version: string }
   | { kind: "qmd-context"; command: "qmd.resolve"; data: QmdContextData; text: string }
   | {
@@ -132,6 +134,14 @@ export async function route(invocation: ParsedInvocation, sdk?: SdkReader): Prom
   const { command, options } = invocation;
 
   if (options.version) return { kind: "version", command: "version", version: VERSION };
+  if (command === "upgrade") {
+    const { upgrade, upgradeHelp } = await import("./upgrade.ts");
+    if (options.help) return {kind:"help", command:"upgrade.help", text:upgradeHelp};
+    if (options.workspace.source === "explicit" || options.timeoutMs !== undefined)
+      throw usageError("Upgrade operates on the full instance, not a single workspace or caller timeout.");
+    const data = upgrade(invocation.commandArgs);
+    return {kind:"upgrade",command:"upgrade",data,text: data.phase + ": " + data.workspaces + " workspaces; " + data.run + "\n"};
+  }
   if (options.help || command === undefined) {
     return command === "qmd"
       ? { kind: "help", command: "qmd.help", text: QMD_HELP }

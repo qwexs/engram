@@ -46,6 +46,7 @@ function validateSurfaces(list: Surface[], hostResolved?: true) {
 export type CodeOnlyReleaseAttestation={
  schema:typeof RELEASE_SCHEMA;
  fromPluginDigest:Digest;toPluginDigest:Digest;
+ sourceOnly?:{from:string;to:string};
  approvedBy:string;approvedAt:string;reason:string;
  allowedChangedSurfaces:Surface[];
  unchanged:{evaluator:true;model:true;sourcePolicy:true;authority:true;consumerSemantics:true};
@@ -64,7 +65,9 @@ export type CodeOnlyRebindPlan={schema:typeof SCHEMA|typeof V2;hostResolved?:tru
 const rawDigest=(raw:string|null):Digest|null=>raw===null?null:sha256(raw);
 const instant=(s:string)=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 function validateAttestation(a:CodeOnlyReleaseAttestation,now:Date,hostResolved?:true){
- if(!a||a.schema!==RELEASE_SCHEMA||!HASH.test(a.fromPluginDigest)||!HASH.test(a.toPluginDigest)||a.fromPluginDigest===a.toPluginDigest
+ if(!a||a.schema!==RELEASE_SCHEMA||!HASH.test(a.fromPluginDigest)||!HASH.test(a.toPluginDigest)||((a.fromPluginDigest===a.toPluginDigest)!==(a.sourceOnly!==undefined))
+  ||(a.sourceOnly!==undefined&&(!hostResolved||!a.sourceOnly||a.sourceOnly.from===a.sourceOnly.to
+   ||![a.sourceOnly.from,a.sourceOnly.to].every(v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v))))
   ||!Number.isFinite(now.getTime())||!a.approvedBy?.trim()||!a.reason?.trim()||!instant(a.approvedAt)||Date.parse(a.approvedAt)>now.getTime()
   ||!eq(a.unchanged,{evaluator:true,model:true,sourcePolicy:true,authority:true,consumerSemantics:true})
   ||!Array.isArray(a.exactWorkspaceIds)||!a.exactWorkspaceIds.length||a.exactWorkspaceIds.some(w=>!/^[-a-z0-9]+$/.test(w))
@@ -165,10 +168,12 @@ export function planCodeOnlyPluginRebind(options:{hostResolved?:true;attestation
   if(existsSync(profilePath)){
    if(!a.allowedChangedSurfaces.includes('execution-profile-code-compatibility'))failure('CODE_REBIND_PROFILE_COMPATIBILITY_ACK_REQUIRED');
    const registry=readExecutionProfiles(w.workspace,before)!;
-   artifacts.push(artifact(w.workspaceId,'profiles',profilePath,serialize(reboundProfiles(artifacts.filter(a=>a.workspaceId===w.workspaceId),registry,a))));
+   artifacts.push(artifact(w.workspaceId,'profiles',profilePath,a.sourceOnly?null:serialize(reboundProfiles(artifacts.filter(a=>a.workspaceId===w.workspaceId),registry,a))));
   }
   workspaces.push({...w,projectionBeforeDigest:hash(before),projectionAfterDigest:hash(after),transitionStatus,transitionFailureCode});
  }
+ // Preserve even whitespace; a source switch is not a new policy approval.
+ if(a.sourceOnly)for(const item of artifacts){item.after=item.before;item.afterDigest=item.beforeDigest;}
  const schema:typeof V2|typeof SCHEMA=inactiveIds.length||options.hostResolved?V2:SCHEMA;
  const base={schema,...(options.hostResolved?{hostResolved:true as const}:{}),attestation:a,sourcePluginDigest:options.sourcePluginDigest,installedPluginPath:resolve(options.installedPluginPath),workspaces,...(inactiveWorkspaces.length?{inactiveWorkspaces}:{}),artifacts};
  checkInstalledAndSource(base,options.sourcePluginDigest,false);
@@ -186,6 +191,7 @@ function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
   ||new Set([...plan.workspaces,...(plan.inactiveWorkspaces??[])].map(w=>w.workspace)).size!==plan.workspaces.length+(plan.inactiveWorkspaces??[]).length
   ||plan.artifacts.length!==plan.workspaces.length*3+plan.artifacts.filter(a=>a.kind==='profiles').length)failure('CODE_REBIND_PLAN_INVALID');
  for(const w of plan.inactiveWorkspaces??[])assertInactiveWorkspace(w);
+ if(plan.attestation.sourceOnly&&plan.artifacts.some(item=>item.after!==item.before))failure('CODE_REBIND_SOURCE_ONLY_WRITE');
  const keys=new Set<string>();
  for(const w of plan.workspaces){
   if(!isAbsolute(w.workspace)||realpathSync(w.workspace)!==w.workspace)failure('CODE_REBIND_WORKSPACE_MISMATCH');
@@ -214,7 +220,7 @@ function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
   }else failure('CODE_REBIND_LINEAGE_CHANGED');
   if(profiles){
    if(!plan.attestation.allowedChangedSurfaces.includes('execution-profile-code-compatibility')
-    ||profiles.before===null||profiles.after===null||!eq(JSON.parse(profiles.after),reboundProfiles(records,JSON.parse(profiles.before),plan.attestation)))
+    ||profiles.before===null||profiles.after===null||(!plan.attestation.sourceOnly&&!eq(JSON.parse(profiles.after),reboundProfiles(records,JSON.parse(profiles.before),plan.attestation))))
     failure('CODE_REBIND_PROFILE_COMPATIBILITY_CHANGED');
   }
  }
@@ -271,7 +277,7 @@ export function applyCodeOnlyPluginRebind(options:{plan:CodeOnlyRebindPlan;journ
   const done=new Set<string>(progress.appliedPaths);assertStates(done);
   if(!existsSync(progressPath))atomic(progressPath,serialize(progress));
   if(options.fault?.point==='after_journal')failure('CODE_REBIND_FAULT_INJECTED');
-  for(const [index,a] of plan.artifacts.entries()){
+  if(!plan.attestation.sourceOnly)for(const [index,a] of plan.artifacts.entries()){
    assertStates(done);checkInstalledAndSource(plan,options.sourcePluginDigest,true);
    if(currentDigest(a)!==a.afterDigest){if(a.after===null)failure('CODE_REBIND_UNEXPECTED_DELETE');atomic(a.path,a.after);}
    if(options.fault?.point==='after_artifact'&&(options.fault.artifactIndex??0)===index)failure('CODE_REBIND_FAULT_INJECTED');
@@ -280,7 +286,7 @@ export function applyCodeOnlyPluginRebind(options:{plan:CodeOnlyRebindPlan;journ
   assertStates(done);verifyFinal(plan);
   if(options.fault?.point==='before_completed')failure('CODE_REBIND_FAULT_INJECTED');
   const result={schema:'engram.code-only-plugin-rebind-completed.v1',planId:plan.planId,fromPluginDigest:plan.attestation.fromPluginDigest,toPluginDigest:plan.attestation.toPluginDigest,
-   maintenanceBarrierId:options.maintenanceBarrierId,reboundWorkspaceCount:plan.workspaces.length,
+   maintenanceBarrierId:options.maintenanceBarrierId,reboundWorkspaceCount:plan.attestation.sourceOnly?0:plan.workspaces.length,verifiedWorkspaceCount:plan.workspaces.length,
    preservedBlockedWorkspaces:plan.workspaces.filter(w=>w.transitionStatus==='invalid-preserved').map(w=>({workspaceId:w.workspaceId,reason:w.transitionFailureCode})),
    evaluationPoliciesChanged:false,sourcePoliciesChanged:false,modelsChanged:false,activationTimesChanged:false,queuesChanged:false,
    loadedRuntimeVerified:false,...(plan.inactiveWorkspaces?.length?{inactiveWorkspaceCount:plan.inactiveWorkspaces.length}:{})};

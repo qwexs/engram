@@ -154,3 +154,20 @@ The original release must already support this RPC; bootstrap older hosts
 separately under supervised maintenance. Never substitute installed bytes.
 This does not prove worker drain, capture pause, fleet health or rollback
 readiness and is not by itself an ENGRAM_UPGRADE_HOST executable.
+
+## Source-only releases
+
+For reviewed Worker/tooling changes with **byte-identical plugin bundles**,
+keep the normal attestation, fleet, surface declarations, trusted dependencies
+and maintenance barrier. Set equal fromPluginDigest and toPluginDigest and add
+`sourceOnly` with `from` and `to` set to distinct full lowercase 40-character
+Git commit IDs. Both releases must be clean Git checkout roots. Do not put
+release metadata or runtime files inside them. Use the updated host adapter.
+The checkout and dependency trees must remain immutable; Git status does not
+attest ignored files. Host inventory and plugin runtime checks still apply.
+
+The adapter verifies each checkout and switches only the live source link.
+The fleet receipt must show verifiedWorkspaceCount equal to the fleet size
+and reboundWorkspaceCount zero. Existing policy and lineage files are checked
+but not rewritten. Activation and rollback verify the checkout revision, not
+just the shared plugin hash. A different bundle still needs a normal rebind.

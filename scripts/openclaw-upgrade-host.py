@@ -52,6 +52,17 @@ def publish(path, data):
         os.close(fd)
 
 
+def verified_revision(repo, expected):
+    def git(*args):
+        return sp.check_output(["git", "--no-optional-locks", "-C", str(repo), *args],
+                               text=True, timeout=15).strip()
+    require(git("rev-parse", "--show-toplevel") == str(repo)
+            and git("rev-parse", "HEAD") == expected
+            and not git("status", "--porcelain", "--untracked-files=all"),
+            "source revision changed")
+    return expected
+
+
 def build(repo):
     return sp.check_output(["bun", str(builder)], cwd=repo, timeout=15)
 
@@ -141,6 +152,8 @@ class Host:
         require(plan["installedPluginPath"] == str(entry) and entry.resolve() == entry,
                 "wrong installation")
         old, new = (plan["attestation"][key] for key in ("fromPluginDigest", "toPluginDigest"))
+        source = plan["attestation"].get("sourceOnly")
+        require((old == new) == bool(source), "source mode mismatch")
         key = (run_id, digest(path.read_bytes()), candidate)
         response = dict(ok=True, phase=phase, id=run_id, planId=plan["planId"])
         if phase == "check":
@@ -149,9 +162,12 @@ class Host:
             require(self.after.resolve(strict=True) == self.after and self.before != self.after
                     and self.after not in self.before.parents and self.before not in self.after.parents,
                     "not isolated")
+            if source:
+                response.update(sourceRevision=verified_revision(self.before, source["from"]),
+                                candidateRevision=verified_revision(self.after, source["to"]))
             self.saved = entry.read_bytes()
             self.target = build(self.after)
-            require(old != new and digest(self.saved) == old and build(self.before) == self.saved
+            require(digest(self.saved) == old and build(self.before) == self.saved
                     and digest(self.target) == new, "release mismatch")
             self.config_hash = digest(config.read_bytes())
             self.gateway.probe(old)
@@ -184,7 +200,10 @@ class Host:
             require(link.is_symlink() and link.resolve() in (self.before, self.after)
                     and entry.read_bytes() in (self.saved, self.target)
                     and build(dest) == data, "release conflict")
-            publish(entry, data)
+            if source:
+                verified_revision(dest, source["to" if forward else "from"])
+            else:
+                publish(entry, data)
             publish(link, dest)
             self.step = phase
         elif phase == "activate":
@@ -197,7 +216,10 @@ class Host:
         if phase in ("activate", "rollback", "verify", "resume"):
             require(self.step in ("activate", "rollback"), "not activated")
             expected = new if self.step == "activate" else old
-            require(link.resolve() == (self.after if expected == new else self.before)
+            forward = self.step == "activate"
+            if source:
+                response["sourceRevision"] = verified_revision(link.resolve(), source["to" if forward else "from"])
+            require(link.resolve() == (self.after if forward else self.before)
                     and digest(build(link.resolve())) == digest(entry.read_bytes()) == expected,
                     "source verification failed")
             loaded = self.gateway.probe(expected, run_id)

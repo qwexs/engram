@@ -45,11 +45,14 @@ export function transition(plan: Plan, host: Host, publish: () => void, mark: (p
   };
   const unchangedRuntime = (r: Record<string, unknown>) => r.stopped === true
     ? r.lastLoadedDigest === old && r.loadedDigest === undefined : r.loadedDigest === old;
-  const verify = (expected: string) => {
+  const verify = (side: "before" | "after") => {
+    const expected = side === "after" ? next : old;
     const r = barrier("verify");
     if (r.loadedDigest !== expected || r.sourceDigest !== expected || r.healthy !== true ||
         digest(plan.installedPluginPath) !== expected) throw contextError("Runtime read-back failed.");
-    verifyFiles(plan, expected === old ? "before" : "after");
+    if (plan.attestation.sourceOnly && r.sourceRevision !== plan.attestation.sourceOnly[side === "after" ? "to" : "from"])
+      throw contextError("Source revision read-back failed.");
+    verifyFiles(plan, side);
   };
   let paused = false, releasing = false, publishing = false;
   try {
@@ -67,7 +70,7 @@ export function transition(plan: Plan, host: Host, publish: () => void, mark: (p
     verifyFiles(plan, "after");
     mark("activate");
     barrier("activate");
-    verify(next);
+    verify("after");
     mark("resume");
     releasing = true;
     if (host("resume").restored !== true) throw contextError("Worker restoration unconfirmed.");
@@ -83,7 +86,7 @@ export function transition(plan: Plan, host: Host, publish: () => void, mark: (p
       write(a.path, a.before);
     }
     barrier("rollback");
-    verify(old);
+    verify("before");
     mark("resume-old");
     if (host("resume").restored !== true) throw contextError("Worker restoration unconfirmed.");
     mark("rolled-back");
@@ -143,6 +146,8 @@ export function upgrade(args: string[]) {
       return r;
     };
     const check = host("check"), old = plan.attestation.fromPluginDigest;
+    if (plan.attestation.sourceOnly && (check.sourceRevision !== plan.attestation.sourceOnly.from ||
+        check.candidateRevision !== plan.attestation.sourceOnly.to)) throw contextError("Host cannot verify source revisions.");
     if (check.loadedDigest !== old || check.sourceDigest !== old || digest(plan.installedPluginPath) !== old
         || check.deferredActivation !== true || check.rollbackReady !== true || check.isolatedCandidate !== true)
       throw contextError("Host cannot guarantee isolated staging and recovery.");
@@ -153,7 +158,7 @@ export function upgrade(args: string[]) {
         if (digest(file) !== pin) throw contextError("Plan changed.");
         const r = exec(process.execPath,[operator,"apply","--plan",file,"--journal-root",join(run,"journal"),
           "--from-openclaw","--maintenance-barrier-id",id,"--ack-workers-paused"]);
-        if (r.planId !== plan.planId || r.reboundWorkspaceCount !== plan.workspaces.length)
+        if (r.planId !== plan.planId || r.verifiedWorkspaceCount !== plan.workspaces.length || r.reboundWorkspaceCount !== (plan.attestation.sourceOnly ? 0 : plan.workspaces.length))
           throw contextError("Incomplete rebind receipt.");
       },mark);
       unlock = true;

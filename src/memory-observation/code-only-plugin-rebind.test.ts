@@ -333,3 +333,44 @@ for(const scenario of ['no-host','check','success','unsupported','activation','c
  }
  if(scenario==='conflict')expect(readFileSync(join(f.planInput.workspaces[0]!.workspace,'memory-state/memory-observation/projection.json'),'utf8')).toBe('external edit');
 },30000);
+
+import {statSync} from 'node:fs';
+import {transition} from '../cli/upgrade.ts';
+function sameBundle() {
+ const f=fixture();
+ const sourceOnly={from:'a'.repeat(40),to:'b'.repeat(40)};
+ const input={...f.planInput,hostResolved:true as const,sourcePluginDigest:f.fromPluginDigest,
+  attestation:{...f.a,toPluginDigest:f.fromPluginDigest,sourceOnly}};
+ return {f,input,sourceOnly};
+}
+test('source-only verifies the fleet without replacing any workspace file',()=>{
+ const {f,input}=sameBundle();
+ const first=[...f.original.keys()][0]!;
+ writeFileSync(first,JSON.stringify(JSON.parse(readFileSync(first,'utf8'))));
+ const plan=planCodeOnlyPluginRebind(input);
+ const stats=plan.artifacts.map(a=>statSync(a.path).ino);
+ expect(plan.artifacts.every(a=>a.before===a.after)).toBe(true);
+ const apply=()=>applyCodeOnlyPluginRebind({plan,configuredWorkspaces:input.workspaces,workersPaused:true,
+  journalRoot:join(f.root,'journal'),maintenanceBarrierId:'test',sourcePluginDigest:f.fromPluginDigest,now:input.now});
+ expect(apply()).toMatchObject({reboundWorkspaceCount:0,verifiedWorkspaceCount:2});
+ expect(plan.artifacts.map(a=>statSync(a.path).ino)).toEqual(stats);
+ writeFileSync(first,'{}');
+ expect(apply).toThrow('ARTIFACT_DIVERGED');
+});
+test('source-only requires different revisions, identical bundle and host inventory',()=>{
+ const {f,input,sourceOnly}=sameBundle();
+ for(const overrides of [{sourceOnly:undefined},{sourceOnly:{from:sourceOnly.to,to:sourceOnly.to}},
+   {sourceOnly:{from:'HEAD',to:sourceOnly.to}},{toPluginDigest:f.toPluginDigest}]){
+   expect(()=>planCodeOnlyPluginRebind({...input,attestation:{...input.attestation,...overrides}})).toThrow('ATTESTATION_INVALID');
+ }
+ expect(()=>planCodeOnlyPluginRebind({...input,hostResolved:undefined})).toThrow('ATTESTATION_INVALID');
+});
+for(const stale of [false,true])test('source-only activation verifies Git revision, stale='+stale,()=>{
+ const {f,input,sourceOnly}=sameBundle(),plan=planCodeOnlyPluginRebind(input);
+ const phases:string[]=[];
+ const run=()=>transition(plan,()=>({quiescent:true,capturePaused:true,activeWorkers:0,healthy:true,restored:true,
+  sourceRevision:stale?sourceOnly.from:sourceOnly.to,loadedDigest:f.fromPluginDigest,sourceDigest:f.fromPluginDigest}),
+  ()=>{},p=>phases.push(p));
+ if(stale)expect(run).toThrow('workers restored');else run();
+ expect(phases.at(-1)).toBe(stale?'rolled-back':'complete');
+});

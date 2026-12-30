@@ -8,6 +8,7 @@ description: "Engram memory operations, staged upgrades (systemd or foreground),
 ## Staged upgrades
 
 For an explicit Memory Observation release request, read [upgrade.md](references/upgrade.md).
+For identical plugin bytes only, see the source-only Git revision checks there; require zero rebound workspaces and full fleet verification.
 Use the isolated reviewed candidate outside the target service. For a systemd
 installation select ENGRAM_SYSTEMD_UNIT; never start a second supervisor.
 Run `engram upgrade --json`; require `ready`, not `plan-only-no-host`.

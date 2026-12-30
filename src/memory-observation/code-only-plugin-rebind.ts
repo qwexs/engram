@@ -10,6 +10,7 @@ import {readModelTransition} from './model-transition.ts';
 import {readQualityRollout,rebindQualityRollout} from './quality-rollout.ts';
 import {readExecutionProfiles,rebindExecutionProfilesForPlugin,profileStatePath,type Snapshot} from './execution-profiles.ts';
 
+const V2='engram.code-only-plugin-rebind.v2' as const;
 const SCHEMA='engram.code-only-plugin-rebind.v1' as const;
 const RELEASE_SCHEMA='engram.code-only-plugin-release-attestation.v1' as const;
 const HASH=/^sha256:[a-f0-9]{64}$/;
@@ -40,7 +41,7 @@ type WorkspaceRef={workspaceId:string;workspace:string};
 type Artifact={workspaceId:string;kind:'projection'|'quality'|'transition'|'profiles';path:string;before:string|null;after:string|null;beforeDigest:Digest|null;afterDigest:Digest|null};
 type WorkspaceProof=WorkspaceRef&{projectionBeforeDigest:Digest;projectionAfterDigest:Digest;
  transitionStatus:'absent'|'valid-retargeted'|'invalid-preserved';transitionFailureCode:string|null};
-export type CodeOnlyRebindPlan={schema:typeof SCHEMA;planId:Digest;attestation:CodeOnlyReleaseAttestation;
+export type CodeOnlyRebindPlan={schema:typeof SCHEMA|typeof V2;hostResolved?:true;planId:Digest;attestation:CodeOnlyReleaseAttestation;
  sourcePluginDigest:Digest;installedPluginPath:string;workspaces:WorkspaceProof[];inactiveWorkspaces?:WorkspaceRef[];artifacts:Artifact[]};
 const rawDigest=(raw:string|null):Digest|null=>raw===null?null:sha256(raw);
 const instant=(s:string)=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
@@ -95,14 +96,14 @@ function reboundProfiles(records:Artifact[],saved:unknown,a:CodeOnlyReleaseAttes
 
 /** Source digest MUST come from the canonical in-memory Bun build. The named CLI
  * computes it; it is never a user-supplied --source-digest assertion. */
-export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAttestation;workspaces:WorkspaceRef[];
+export function planCodeOnlyPluginRebind(options:{hostResolved?:true;attestation:CodeOnlyReleaseAttestation;workspaces:WorkspaceRef[];
  configuredWorkspaces:WorkspaceRef[];installedPluginPath:string;sourcePluginDigest:Digest;now?:Date}):CodeOnlyRebindPlan{
  const a=options.attestation;validateAttestation(a,options.now??new Date());
  const inactiveIds=a.inactiveWorkspaceIds??[];
  const ids=options.workspaces.map(w=>w.workspaceId).sort();
  if(!eq(ids,[...a.exactWorkspaceIds,...inactiveIds].sort())||new Set(ids).size!==ids.length
   ||!eq(options.configuredWorkspaces.map(w=>w.workspaceId).sort(),ids))failure('CODE_REBIND_FLEET_MISMATCH');
- if(inactiveIds.length&&new Set(options.workspaces.map(w=>w.workspace)).size!==ids.length)failure('CODE_REBIND_WORKSPACE_MISMATCH');
+ if(new Set(options.workspaces.map(w=>w.workspace)).size!==ids.length)failure('CODE_REBIND_WORKSPACE_MISMATCH');
  const artifacts:Artifact[]=[],workspaces:WorkspaceProof[]=[],inactiveWorkspaces:WorkspaceRef[]=[];
  for(const w of [...options.workspaces].sort((x,y)=>x.workspaceId.localeCompare(y.workspaceId))){
   if(!isAbsolute(w.workspace)||resolve(w.workspace)!==realpathSync(w.workspace)
@@ -151,14 +152,18 @@ export function planCodeOnlyPluginRebind(options:{attestation:CodeOnlyReleaseAtt
   }
   workspaces.push({...w,projectionBeforeDigest:hash(before),projectionAfterDigest:hash(after),transitionStatus,transitionFailureCode});
  }
- const base={schema:SCHEMA,attestation:a,sourcePluginDigest:options.sourcePluginDigest,installedPluginPath:resolve(options.installedPluginPath),workspaces,...(inactiveWorkspaces.length?{inactiveWorkspaces}:{}),artifacts};
+ const schema:typeof V2|typeof SCHEMA=inactiveIds.length||options.hostResolved?V2:SCHEMA;
+ const base={schema,...(options.hostResolved?{hostResolved:true as const}:{}),attestation:a,sourcePluginDigest:options.sourcePluginDigest,installedPluginPath:resolve(options.installedPluginPath),workspaces,...(inactiveWorkspaces.length?{inactiveWorkspaces}:{}),artifacts};
  checkInstalledAndSource(base,options.sourcePluginDigest,false);
  return {...base,planId:hash(base)};
 }
 
 function validatePlan(plan:CodeOnlyRebindPlan,now:Date){
  const {planId,...body}=plan;validateAttestation(plan.attestation,now);
- if(plan.schema!==SCHEMA||plan.sourcePluginDigest!==plan.attestation.toPluginDigest||planId!==hash(body)||!isAbsolute(plan.installedPluginPath)||!eq(plan.workspaces.map(w=>w.workspaceId).sort(),[...plan.attestation.exactWorkspaceIds].sort())
+ const extended=plan.inactiveWorkspaces!==undefined||plan.attestation.inactiveWorkspaceIds!==undefined||plan.hostResolved!==undefined;
+ if((plan.hostResolved!==undefined&&plan.hostResolved!==true)
+  ||(plan.inactiveWorkspaces!==undefined&&(!Array.isArray(plan.inactiveWorkspaces)||!plan.inactiveWorkspaces.length))
+  ||plan.schema!==(extended?V2:SCHEMA)||plan.sourcePluginDigest!==plan.attestation.toPluginDigest||planId!==hash(body)||!isAbsolute(plan.installedPluginPath)||!eq(plan.workspaces.map(w=>w.workspaceId).sort(),[...plan.attestation.exactWorkspaceIds].sort())
   ||new Set(plan.workspaces.map(w=>w.workspaceId)).size!==plan.workspaces.length
   ||!eq((plan.inactiveWorkspaces??[]).map(w=>w.workspaceId).sort(),[...(plan.attestation.inactiveWorkspaceIds??[])].sort())
   ||new Set([...plan.workspaces,...(plan.inactiveWorkspaces??[])].map(w=>w.workspace)).size!==plan.workspaces.length+(plan.inactiveWorkspaces??[]).length
@@ -226,9 +231,9 @@ export type CodeOnlyRebindFault={point:'after_journal'|'after_artifact'|'before_
 export function applyCodeOnlyPluginRebind(options:{plan:CodeOnlyRebindPlan;journalRoot:string;sourcePluginDigest:Digest;
  workersPaused:true;maintenanceBarrierId:string;configuredWorkspaces?:WorkspaceRef[];now?:Date;fault?:CodeOnlyRebindFault}){
  const {plan}=options;validatePlan(plan,options.now??new Date());
- if(plan.inactiveWorkspaces?.length){
+ if(plan.schema===V2){
   const exact=(rows:WorkspaceRef[])=>rows.map(w=>({workspaceId:w.workspaceId,workspace:w.workspace})).sort((a,b)=>a.workspaceId.localeCompare(b.workspaceId));
-  if(!options.configuredWorkspaces||!eq(exact(options.configuredWorkspaces),exact([...plan.workspaces,...plan.inactiveWorkspaces])))failure('CODE_REBIND_FLEET_MISMATCH');
+  if(!options.configuredWorkspaces||!eq(exact(options.configuredWorkspaces),exact([...plan.workspaces,...(plan.inactiveWorkspaces??[])])))failure('CODE_REBIND_FLEET_MISMATCH');
  }
  if(options.workersPaused!==true||!options.maintenanceBarrierId?.trim()||!isAbsolute(options.journalRoot))failure('CODE_REBIND_MAINTENANCE_BARRIER_REQUIRED');
  checkInstalledAndSource(plan,options.sourcePluginDigest,true);

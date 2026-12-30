@@ -361,6 +361,13 @@ bun skills/engram/scripts/memory-contradict.js --fact "Uses Node.js" --entity "p
 - Mechanical extraction only advances watermarks and reports suppressed counts.
 - Duplicate/replacement behavior belongs to the v3 writer and operation journal.
 
+## Workspace resolution for Memory Observation
+
+Use the target OpenClaw instance's workspace resolver. For plugin rebind,
+prefer `--from-openclaw` on both plan and apply. Never infer paths from cwd.
+Review [v1/v2 rollback and maintenance requirements](references/memory-recovery-operators.md#workspace-paths-and-downgrade-safety)
+before switching a shared checkout.
+
 ## Session Recording
 
 Memory Observation skips the entire inbound message when its first non-whitespace character is `/`, including command arguments and leading absolute paths. Mentioning `/new` inside a sentence is ordinary input. Do not backfill commands as Events or Decisions. Session reset and handover hooks still run independently.

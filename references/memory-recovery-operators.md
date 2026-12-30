@@ -189,8 +189,8 @@ require separate review rather than automatic overwrite.
 
 ## Code-only plugin release rebind
 
-When the canonical source checkout is shared with live Workers, pause the four
-existing Worker jobs and verify no active Worker before editing plugin-bundled
+When the canonical source checkout is shared with live Workers, enumerate and pause all
+enabled Worker jobs for this deployment and verify no active Worker before editing plugin-bundled
 modules. Workers build the canonical bundle for their digest preflight, so an
 unpublished source edit can otherwise cause a fail-closed mismatch before the
 installed runtime changes. Keep the same job IDs, payloads and schedules; restore
@@ -221,7 +221,34 @@ An explicit exception may preserve one named already-invalid transition only
 if its exact original file digest and failure code match; it remains blocked,
 not repaired or re-authorized.
 
-Generic invocation, with deployment-owned files and managed state environment:
+#### Workspace paths and downgrade safety
+
+Prefer the host inventory for inherited paths, profiles and custom state roots.
+Run in the target instance's managed environment, with its trusted OpenClaw
+executable on PATH and absolute OPENCLAW_STATE_DIR. Use `--from-openclaw`
+**instead of** `--config <file>` on plan and repeat `--from-openclaw` on
+apply and every resume. Each invocation runs `openclaw agents list --json`
+locally, retaining only id and workspace. No CLI fallback to a guessed home
+or the caller's working directory. Check that CLI and Gateway use the same
+profile/config; freeze configuration and enrollment throughout maintenance.
+The inventory must exactly match the independent manifest, including inactive
+agents. A missing agent, moved path, different host-mode state root, failed
+lookup or symlinked workspace blocks publication. Do not copy plans between
+instances. The manifest always uses absolute normalized real paths.
+
+For explicit config mode below, supply a resolved JSON object with
+`agents.entries.<id>.workspace` absolute for every agent. Do not pass raw
+JSON5, tilde paths, relative paths or unexpanded defaults. A plain explicit
+plan stays v1. Host inventory or any inactive exception requires plan v2,
+which older operators reject. The release attestation remains v1.
+Discard **unapplied** v1 inactive plans and re-plan under v2. For partially
+published v1 inactive plans, keep the barrier, preserve the journal and
+reconcile under the originating release after independently verifying paths
+and continued absence of inactive state. Never downgrade to a pre-exemption
+operator to resume them. Do not rewrite schema tags, digests or journals.
+Before rollback finish or reconcile publication under the matching operator.
+
+Explicit mode, with deployment-owned files and managed state environment:
 
 ```bash
 bun scripts/memory-observation-code-only-plugin-rebind.ts plan \
@@ -245,7 +272,7 @@ Include them in the manifest and active config, separately from
 `memory-state/memory-observation` directory qualifies; an empty, disabled,
 previously provisioned or symlinked state does not. No file is written in an
 inactive workspace. Apply must read the actual active config again with
-`--config /absolute/private/active-config.json` when this option is used.
+`--config /absolute/private/active-config.json` when using explicit mode with exclusions.
 The full fleet and paths must still match, and any newly appearing observation
 state stops publication or crash resume. Without the option, every configured
 workspace must still have an active projection, as before. `OPENCLAW_STATE_DIR` comes from the deployment's managed environment;

@@ -1,5 +1,10 @@
 # Memory Observation Layer — ledger, episodic evaluator, and daily-note canary
 
+For configured agents the plugin uses the host's `resolveAgentWorkspaceDir`.
+Only hosts without that API may use explicit absolute paths. Resolver errors,
+unknown peers and noncanonical roots never select a guessed directory.
+See [host inventory and plan compatibility](../../references/memory-recovery-operators.md#workspace-paths-and-downgrade-safety).
+
 This module implements the storage boundary defined by the PR0 contract pack.
 The ledger and runtime adapter remain transport-neutral and independently
 testable. ISS-7 PR1 adds a strict episodic `write|skip` evaluator on the

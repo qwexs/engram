@@ -1,3 +1,4 @@
+import { resolveObservationWorkspace } from "../../src/memory-observation/workspace-paths.ts";
 import { isProfileSession } from "../../src/domain-sessions.ts";
 import { confirmedProfile, confirmedTopicInput, isTopicInput } from "../profile-session.ts";
 import { enrollSession } from "../../src/memory-observation/enroll-session.ts";
@@ -121,7 +122,7 @@ function restoreCompletionFeeds(api: any): void {
       try {
         const target = readJson(join(root, file)).target as CompletionTarget;
         if (agentIdFromSessionKey(target.sessionKey) !== target.agentId
-          || resolveAgentWorkspace(currentConfig(api), target.agentId) !== workspace) throw Error("scope mismatch");
+          || resolveObservationWorkspace(api, currentConfig(api), target.agentId) !== workspace) throw Error("scope mismatch");
         const feed = completionFeedFor(api, workspace, target);
         if (!feed.status().pending) completionFeeds.delete(JSON.stringify([workspace, target.agentId, target.sessionKey, target.sessionId]));
       } catch (error) { logCompletionFailure(api, file.slice(0, 16), "restore", error, 0); }
@@ -221,20 +222,11 @@ function assertInferenceBoundary(api: any, runtimeSessionKey: string, projection
   }
 }
 
-function resolveAgentWorkspace(config: any, agentId: string): string | null {
-  const entries = config?.agents?.entries;
-  let entry: any;
-  if (Array.isArray(entries)) entry = entries.find((candidate) => candidate?.id === agentId);
-  else if (entries && typeof entries === "object") entry = entries[agentId];
-  const value = entry?.workspace || (agentId === "main" ? config?.agents?.defaults?.workspace : null);
-  return typeof value === "string" && value.trim() ? resolve(value) : null;
-}
-
 function activeWorkspace(api: any, runtimeSessionKey: string): ActiveWorkspace | null {
   const agentId = agentIdFromSessionKey(runtimeSessionKey);
   const config = currentConfig(api);
   if (!agentId || !config) return null;
-  const workspace = resolveAgentWorkspace(config, agentId);
+  const workspace = resolveObservationWorkspace(api, config, agentId);
   if (!workspace) return null;
   let workspaceId: string;
   try { workspaceId = readJson(join(workspace, "engram.json"))?.workspace?.id; }
@@ -250,7 +242,7 @@ function classifyMissingBinding(api: any, runtimeSessionKey: string): "revoked" 
   const agentId = agentIdFromSessionKey(runtimeSessionKey);
   const config = currentConfig(api);
   if (!agentId || !config) return "unavailable";
-  const workspace = resolveAgentWorkspace(config, agentId);
+  const workspace = resolveObservationWorkspace(api, config, agentId);
   if (!workspace) return "unavailable";
   let workspaceId: string;
   try { workspaceId = readJson(join(workspace, "engram.json"))?.workspace?.id; }
@@ -485,7 +477,7 @@ function reconcileConfiguredSpools(api: any, mode: "startup" | "periodic"): void
       const active = activeWorkspace(api, runtimeSessionKey);
       const adapter = adapterFor(api, runtimeSessionKey) ?? (active ? null : (() => {
         const agentId = agentIdFromSessionKey(runtimeSessionKey);
-        const workspace = agentId ? resolveAgentWorkspace(currentConfig(api), agentId) : null;
+        const workspace = agentId ? resolveObservationWorkspace(api, currentConfig(api), agentId) : null;
         return workspace ? new OpenClawObservationRuntimeAdapter({
           authority: RUNTIME_AUTHORITY,
           resolveBinding: (key) => {
@@ -683,7 +675,7 @@ function activeSessionKeys(api: any): string[] {
   const agentIds = configuredMemoryAgentIds(config);
   const sessionKeys = new Set<string>();
   for (const agentId of agentIds) {
-    const workspace = resolveAgentWorkspace(config, agentId);
+    const workspace = resolveObservationWorkspace(api, config, agentId);
     if (!workspace) continue;
     let workspaceId: string;
     try { workspaceId = readJson(join(workspace, "engram.json"))?.workspace?.id; }
@@ -704,7 +696,7 @@ function configuredWorkspaces(api: any): string[] {
   const agentIds = configuredMemoryAgentIds(config);
   const workspaces = new Set<string>();
   for (const agentId of agentIds) {
-    const workspace = resolveAgentWorkspace(config, agentId);
+    const workspace = resolveObservationWorkspace(api, config, agentId);
     if (workspace) workspaces.add(workspace);
   }
   return [...workspaces];

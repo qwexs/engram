@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Memory Observation:** resolve configured workspaces through the host.
+  Rebind adds `--from-openclaw` and uses v2 plans for host inventory or
+  inactive exceptions. Legacy inactive plans require review before resume;
+  ordinary explicit v1 plans remain supported. See the [operator guide](references/memory-recovery-operators.md#workspace-paths-and-downgrade-safety).
+
 - **fix(memory): support explicitly inactive workspaces in code-only rebind.**
   Opt in with an exact inactive workspace list while preserving complete fleet
   equality and checking actual configuration again at apply. Only absence of

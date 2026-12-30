@@ -1,5 +1,5 @@
 import {afterEach,expect,test} from 'bun:test';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,existsSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,existsSync,symlinkSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {sha256,type Digest} from './ledger.ts';
@@ -211,6 +211,25 @@ for(const inactive of [false,true])test('named CLI pins canonical source bytes a
  expect(run.exitCode,run.stderr.toString()).toBe(0);
  expect(JSON.parse(readFileSync(planPath,'utf8')).sourcePluginDigest).toBe(attestation.toPluginDigest);
  for(const [path,before] of f.original)expect(readFileSync(path,'utf8')).toBe(before);
+ if(!inactive){
+  const host=join(f.root,'openclaw'),inventory=join(f.root,'inventory.json');
+  writeFileSync(host,'#!/bin/sh\n[ "$*" = "agents list --json" ] || exit 1\ncat inventory.json\n');chmodSync(host,0o700);
+  put(inventory,f.planInput.workspaces.map(w=>({id:w.workspaceId,workspace:w.workspace})));
+  const env={...process.env,OPENCLAW_STATE_DIR:join(f.root,'state'),PATH:f.root+':'+process.env.PATH};
+  const invoke=(args:string[],e=env)=>Bun.spawnSync([process.execPath,join(repository,'scripts/memory-observation-code-only-plugin-rebind.ts'),...args],{cwd:f.root,env:e});
+  const path=join(f.root,'host.json');
+  const planned=invoke(['plan','--from-openclaw','--attestation',join(f.root,'attestation.json'),'--workspace-manifest',join(f.root,'manifest.json'),'--plan-out',path]);
+  expect(planned.exitCode,planned.stderr.toString()).toBe(0);
+  writeFileSync(f.installedPluginPath,readFileSync(bundlePath));
+  const args=['apply','--plan',path,'--journal-root',join(f.root,'host-journal'),'--maintenance-barrier-id','test-maintenance','--ack-workers-paused'];
+  expect(invoke(args).stderr.toString()).toContain('CODE_REBIND_HOST_MISMATCH');
+  args.push('--from-openclaw');
+  expect(invoke(args,{...env,OPENCLAW_STATE_DIR:f.root}).stderr.toString()).toContain('CODE_REBIND_HOST_MISMATCH');
+  const before=readFileSync(inventory);put(inventory,[{id:'other',workspace:f.root}]);
+  expect(invoke(args).stderr.toString()).toContain('CODE_REBIND_FLEET_MISMATCH');
+  writeFileSync(inventory,before);
+  const applied=invoke(args);expect(applied.exitCode,applied.stderr.toString()).toBe(0);
+ }
  if(inactive){
   writeFileSync(f.installedPluginPath,readFileSync(bundlePath));
   const args=[process.execPath,join(repository,'scripts/memory-observation-code-only-plugin-rebind.ts'),'apply','--plan',planPath,'--journal-root',join(f.root,'cli-journal'),'--maintenance-barrier-id','test-maintenance','--ack-workers-paused'];
@@ -219,4 +238,31 @@ for(const inactive of [false,true])test('named CLI pins canonical source bytes a
   expect(JSON.parse(applied.stdout.toString()).inactiveWorkspaceCount).toBe(1);
   expect(existsSync(join(f.root,'cartoon-studio','memory-state'))).toBe(false);
  }
+});
+
+test('v1 stays stable for plain plans; reject legacy inactive plans even with valid hashes',()=>{
+ const plain=fixture().plan();
+ expect(plain.schema).toBe('engram.code-only-plugin-rebind.v1');
+ const f=withInactive(),plan=f.plan();
+ expect(plan.schema).toBe('engram.code-only-plugin-rebind.v2');
+ f.install();
+ plan.schema=plain.schema;
+ const {planId,...body}=plan;plan.planId=sha256(body as any);
+ expect(()=>f.apply(plan)).toThrow('CODE_REBIND_PLAN_INVALID');
+ expect(existsSync(join(f.root,'journal'))).toBe(false);
+});
+
+test('host inventory without exclusions also rechecks paths on apply and resume',()=>{
+ const f=fixture(),plan=planCodeOnlyPluginRebind({...f.planInput,hostResolved:true});
+ expect(plan.schema).toBe('engram.code-only-plugin-rebind.v2');
+ f.install();
+ const original=f.planInput.configuredWorkspaces;
+ f.planInput.configuredWorkspaces=original.slice(1);
+ expect(()=>f.apply(plan)).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ f.planInput.configuredWorkspaces=original;
+ expect(()=>f.apply(plan,{point:'after_artifact',artifactIndex:0})).toThrow('CODE_REBIND_FAULT_INJECTED');
+ f.planInput.configuredWorkspaces=original.map(w=>({...w,workspace:f.root}));
+ expect(()=>f.apply(plan)).toThrow('CODE_REBIND_FLEET_MISMATCH');
+ f.planInput.configuredWorkspaces=original;
+ expect(f.apply(plan).reboundWorkspaceCount).toBe(2);
 });

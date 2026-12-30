@@ -105,7 +105,7 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
   };
   for (const row of snapshot.evaluator.filter(row => row.value.status !== "terminal")) checkScope(row, envelopeMap.get(row.value.traceId)?.value.scope);
   for (const row of snapshot.admission.filter(row => !["terminal_gap", "ledger_admitted"].includes(row.value.stage))) checkScope(row, row.value.scope);
-  const qmdBacklog = new Map<string | null, { count: number; sourceCompletedAt?: string }>();
+  const qmdBacklog = new Map<string | null, { count: number; sourceCompletedAt?: string; retries?: number; oldest?: number; receiptBacked?: number }>();
   for (const row of snapshot.daily) {
     if (row.value.schema === "engram.memory-observation-consumer-queue.v1"
       && row.value.status === "qmd_pending" && row.value.reasonCode === "qmd_binding_unavailable") {
@@ -115,7 +115,13 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
       const sessionKey = typeof key === "string" && /^[A-Za-z0-9._:-]{1,256}$/.test(key)
         && workspaceId && observation?.scope?.workspaceId === workspaceId
         && splitCanonicalSessionKey(key)?.agentId === workspaceId ? key : null;
-      const backlog = qmdBacklog.get(sessionKey) ?? { count: 0, sourceCompletedAt: observation?.sourceCompletedAt };
+      const backlog = qmdBacklog.get(sessionKey) ?? { count: 0, sourceCompletedAt: observation?.sourceCompletedAt } as NonNullable<ReturnType<typeof qmdBacklog.get>>;
+      if (Number.isSafeInteger(row.value.qmdAttempt) && row.value.qmdAttempt > 0) {
+        backlog.retries = (backlog.retries ?? 0) + row.value.qmdAttempt;
+        const created = Date.parse(row.value.createdAt);
+        if (Number.isFinite(created)) backlog.oldest = Math.min(backlog.oldest ?? created, created);
+        if (receiptMap.has(row.value.observationId)) backlog.receiptBacked = (backlog.receiptBacked ?? 0) + 1;
+      }
       backlog.count++;
       qmdBacklog.set(sessionKey, backlog);
     }
@@ -125,7 +131,7 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
   }
   const dailyPolicy = projection?.consumers?.dailyNote;
   const resolver = dailyPolicy?.qmdBinding;
-  for (const [runtimeSessionKey, { count, sourceCompletedAt }] of qmdBacklog) {
+  for (const [runtimeSessionKey, { count, sourceCompletedAt, retries, oldest, receiptBacked }] of qmdBacklog) {
     let currentPreflight = runtimeSessionKey ? "exact-session resolver unavailable" : "source session unverified";
     if (runtimeSessionKey && sourceCompletedAt && dailyPolicy && resolver && "resolver" in resolver) {
       try {
@@ -142,7 +148,9 @@ export function auditMemoryObservation(workspace: string, options: { now?: Date;
     const session = runtimeSessionKey ?? "unverified session";
     add("WD-MW-027", "error", `${count} daily-note observation(s) await retry after a QMD binding failure for ${session}: ${currentPreflight}`,
       join(snapshot.root, "v1/consumers/daily-note/queue"),
-      { runtimeSessionKey, count, reasonCode: "qmd_binding_unavailable", currentPreflight });
+      { runtimeSessionKey, count, reasonCode: "qmd_binding_unavailable", currentPreflight,
+        ...(retries ? {qmdFailures: retries, operationReceipts: receiptBacked ?? 0} : {}),
+        ...(oldest !== undefined ? {oldestAgeSeconds: Math.max(0, Math.floor((now.getTime()-oldest)/1000))} : {}) });
   }
   const missingGenerations: string[] = [];
   for (const row of receipts) {

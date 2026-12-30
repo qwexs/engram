@@ -13,6 +13,7 @@ import { memoryWorkerRunResult } from "../src/memory-observation/worker-run-resu
 import { resolveCanaryQmdRuntimeBinding } from "../src/memory-observation/qmd-binding-preflight.ts";
 import { resolveQmdContext } from "../src/qmd/context.ts";
 import { tmpdir } from "node:os";
+import { familyQmdBlocked } from "../src/memory-observation/family-qmd-block.ts";
 import { memoryBatchIsIdle } from "../src/memory-observation/idle-preflight.ts";
 import { acquireProcessLease } from "../src/memory-observation/process-lease.ts";
 import { observationBundle } from "./upgrade-bundle.ts";
@@ -149,7 +150,7 @@ function workerReadback() {
   }
   return report;
 }
-if (memoryBatchIsIdle(workspace, topicWorkspace)) {
+if (memoryBatchIsIdle(workspace, topicWorkspace, projection)) {
   const idle = { status: "idle" };
   // Indexing completes outside this Worker. An empty evaluator queue must not
   // prevent later proof/certificate reconciliation of already-written sources.
@@ -517,19 +518,39 @@ if (evaluations.length === priorCount || evaluations.length >= maxBatchesPerWake
 } finally { releaseInference?.(); }
 
 const applications: { result: DailyNoteApplicatorResult; scope: ObservationScope | null; missingGroupCollection?: true }[] = [];
+// Evaluation is finished. Discover candidates once; processOne still checks live
+// policy and owns its lease. New scopes are picked up by the next scheduled run.
+const blockedGroups = new Set<string>();
+const candidates = collectScopes().map(candidate => {
+  const target = applicatorFor(candidate.scope);
+  target.applicator.reconcile();
+  return { ...candidate, ...target, dueAt: target.applicator.nextDueAt() };
+});
+for (const candidate of candidates) {
+  const key = candidate.scope.runtimeSessionKey;
+  if (!candidate.dueAt || candidate.dueAt.getTime() > Date.now()
+      || !key.startsWith("agent:" + workspaceId + ":telegram:group:")) continue;
+  const current = currentProjectionForScope(candidate.scope);
+  const daily = memoryObservationDailyNoteCanary(current)!;
+  const resolver = daily.qmdBinding;
+  if (resolver && "resolver" in resolver && familyQmdBlocked(workspaceId,key,current.bindings,
+    () => resolveCanaryQmdRuntimeBinding({workspace,runtimeSessionKey:key,timezone:daily.timezone,
+      destinationAt:candidate.firstAt,resolver,context:resolveQmdContext({value:workspace,source:"explicit"})}))) {
+    blockedGroups.add(key);
+    candidate.dueAt = null;
+  }
+}
 for (let turn = 0; turn < 50; turn++) {
-const dueApplicators = collectScopes().map((candidate) => {
-  const { applicator, missingGroupCollection } = applicatorFor(candidate.scope);
-  applicator.reconcile();
-  return { ...candidate, applicator, missingGroupCollection, dueAt: applicator.nextDueAt() };
-}).filter((candidate) => candidate.dueAt !== null)
+const applyTarget = candidates.filter(c => c.dueAt && c.dueAt.getTime() <= Date.now())
   .sort((left, right) => left.dueAt!.getTime() - right.dueAt!.getTime()
-    || left.scope.runtimeSessionKey.localeCompare(right.scope.runtimeSessionKey));
-const applyTarget = dueApplicators[0] ?? null;
+    || left.scope.runtimeSessionKey.localeCompare(right.scope.runtimeSessionKey))[0] ?? null;
 const apply = applyTarget ? await applyTarget.applicator.processOne() : { status: "idle" as const };
 applications.push({ result: apply, scope: applyTarget?.scope ?? null,
   ...(apply.status === "qmd_pending" && applyTarget?.missingGroupCollection() ? { missingGroupCollection: true } : {}) });
-if (!applyTarget || ["idle", "busy", "disabled"].includes(apply.status)) break;
+if (!applyTarget) break;
+if (applyTarget.missingGroupCollection()) blockedGroups.add(applyTarget.scope.runtimeSessionKey);
+applyTarget.dueAt = blockedGroups.has(applyTarget.scope.runtimeSessionKey)
+  || ["idle", "busy", "disabled"].includes(apply.status) ? null : applyTarget.applicator.nextDueAt();
 }
 const apply = applications[0]?.result ?? { status: "idle" }, applyScope = applications[0]?.scope ?? null;
 const domains = isGroupProjectionSchema(projection.schema)
@@ -541,9 +562,10 @@ if(historicalBlockers.size){health.status="degraded";health.reasons.push(...new 
 const execution = memoryWorkerRunResult({ evaluations: evaluations.map(entry => entry.result),
   applications: applications.map(({ result, missingGroupCollection }) => ({ ...result, missingGroupCollection })), domains,
   blockers:[...qualityBlockers.values(),...historicalBlockers.values()].map(reason=>({reason})) });
-if (applications.some(entry => entry.missingGroupCollection)) {
+if (blockedGroups.size || applications.some(entry => entry.missingGroupCollection)) {
   health.status = "degraded";
   health.reasons.push("FAMILY_GROUP_QMD_COLLECTION_MISSING");
+  execution.warnings = [...new Set([...(execution.warnings ?? []), "daily_note:FAMILY_GROUP_QMD_COLLECTION_MISSING"])];
 }
 process.exitCode = execution.exitCode;
 emitRun({
@@ -555,6 +577,7 @@ emitRun({
   evaluations,
   execution,
   health,
+  blockedFamilyGroupCount: blockedGroups.size,
   maxBatchesPerWake,
   qualityBlockedScopes:[...qualityBlockers.keys()],
   qualityBlockers:[...qualityBlockers].map(([runtimeSessionKey,reason])=>({runtimeSessionKey,reason})),

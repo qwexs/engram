@@ -1,3 +1,4 @@
+import { sha256 } from "./ledger.ts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -83,4 +84,34 @@ test("active evaluator skips daily scan; terminal evaluator still detects daily 
   } finally {
     scans.mockRestore();
   }
+});
+
+test("v6 main excludes only attributable self receipts; outstanding dirty recovery still wins", () => {
+  const f = fixture();
+  const projection = { schema: "engram.memory-observation-rollout.v6", workspaceId: "main" } as const;
+  const idle = () => memoryBatchIsIdle(f.workspace, true, projection);
+  const ref = sha256("observation"), entry = sha256("engram.daily-note-entry.v1\0" + ref);
+  const op = sha256("engram.memory-apply.v1\0daily-note\0" + ref + "\0" + entry);
+  const dir = join(f.workspace, mo, "v1/receipts/by-operation");
+  mkdirSync(dir, {recursive:true});
+  const scope = { workspaceId: "main", scopeClass: "self", scopeId: "workspace:main",
+    runtimeSessionKey: "agent:main:telegram:group:-100123:topic:2" };
+  const receipt = { schema:"engram.memory-apply-receipt.v1", consumer:"daily-note", status:"applied",
+    canonicalMutation:true, sourceObservationRef:ref, destinationEntryId:entry, operationId:op,
+    receiptId:sha256("engram.memory-apply-receipt.v1\0" + op), scope };
+  const put = (changes: object) => writeFileSync(join(dir, op.slice(7) + ".json"), JSON.stringify({...receipt,...changes}));
+  put({});
+  expect(idle()).toBe(true);
+  expect(f.idle()).toBe(false);
+  expect(memoryBatchIsIdle(f.workspace, true, {...projection, workspaceId:"other"})).toBe(false);
+  expect(memoryBatchIsIdle(f.workspace, true, {...projection, schema:"engram.memory-observation-rollout.v5"})).toBe(false);
+  for (const changes of [{scope:{...scope,scopeId:"domain:main:demo",scopeClass:"project"}},
+    {scope:{...scope,workspaceId:"other"}}, {scope:{...scope,runtimeSessionKey:"agent:other:main"}},
+    {scope:{...scope,runtimeSessionKey:"agent:main:*"}}, {receiptId:ref}, {sourceObservationRef:entry},
+    {operationId:ref}, {canonicalMutation:false}, {schema:"invalid"}]) {
+    put(changes); expect(idle()).toBe(false);
+  }
+  put({});
+  f.put(domain + "receipts", {});
+  expect(idle()).toBe(false);
 });

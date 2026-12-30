@@ -78,3 +78,11 @@ test('retirement accepts receipt-backed history but still requires domain comple
  f.put(join(f.root,'v1/consumers/daily-note/queue',f.o.observationId.slice(7)+'.json'),{observationId:f.o.observationId,status:'queued'});
  expect(()=>assertModelTransitionRetirable(f.workspace,before)).toThrow('MODEL_TRANSITION_DRAIN_REQUIRED');
 });
+
+import {memoryBatchIsIdle} from './idle-preflight.ts';
+test('idle honors retained complete daily evidence, never a changed note',()=>{
+ const f=fixture();
+ expect(memoryBatchIsIdle(f.workspace,false)).toBe(true);
+ f.put(f.note,'changed');
+ expect(memoryBatchIsIdle(f.workspace,false)).toBe(false);
+});

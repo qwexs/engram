@@ -387,3 +387,16 @@ is an error even for failed CLI attempts; `WD-CRON-PROBE-UNVERIFIED` warns
 about missing/invalid telemetry. This check consumes the existing report;
 it does not run cron, infer retirement, or replace live scheduler audits.
 Standalone watchdog runs without this fleet input do not make this check.
+
+### Worker scheduling and independent fleet monitoring
+For a family group without an exact collection, the Worker checks the resolver
+once per due scope per wake. A missing destination retains queued evidence,
+flags degraded health and does not authorize another workspace. Recheck on
+the next wake. WD-MW-027 reports QMD failures, operation receipt count and
+oldest age when available. A receipt alone is not proof of index completion.
+
+Call fleetFreshness(manifest, pass) from an independent maintenance job on the
+existing fleet latest.json. Require a matching scheduler, one result per
+configured workspace, fresh timestamp (30 minutes by default) and successful
+inner results. A missing pass is an error. Monitor maintenance delivery
+independently; a successful cron exit is not proof of fleet completeness.

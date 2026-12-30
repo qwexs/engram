@@ -694,3 +694,13 @@ Processes `=== HB-* HANDOFF ===` blocks. HB-EXTRACT is now a deterministic
 cursor-maintenance compatibility envelope; HB-DOMAINS and HB-SYNTHESIS retain
 their state/report roles. Called by the heartbeat orchestrator — do not call
 manually.
+
+### Batch Worker host read-back
+
+On active peer/group checks, Engram reads one fresh OpenClaw public
+`runtime-config-snapshot` in a short-lived Node process. Only routing
+fields enter the Worker; no persistent cache. An absent SDK uses the
+existing CLI path; an SDK read error stops processing. Project-only
+checks still read one CLI path. Disabled topics, account restrictions,
+extra match keys and duplicate routes remain visible to the validators.
+After host updates compare route decisions with CLI before rollout.

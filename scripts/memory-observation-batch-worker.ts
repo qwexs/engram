@@ -15,7 +15,7 @@ import { resolveQmdContext } from "../src/qmd/context.ts";
 import { tmpdir } from "node:os";
 import { memoryBatchIsIdle } from "../src/memory-observation/idle-preflight.ts";
 import { acquireProcessLease } from "../src/memory-observation/process-lease.ts";
-import { spawnSync } from "node:child_process";
+import { workerHostRoutes } from "./worker-host-routes.ts";
 import { consumeTopicDomainReceipts } from "../src/memory-observation/domain-consumer.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -134,15 +134,9 @@ let routesChecked=false;
 function verifyHostRoutes(){
  if(routesChecked)return;
 if (topicWorkspace || projection.schema === PEER_PROJECTION_SCHEMA || projection.schema === PROJECT_SESSIONS_SCHEMA) {
-  const get = (path: string) => {
-    const result = spawnSync("openclaw", ["config", "get", path], { encoding: "utf8" });
-    if (result.status !== 0) throw new Error("topic host route read-back failed");
-    return JSON.parse(result.stdout);
-  };
-  const host = { agents: { entries: get("agents.entries") },
-    bindings: projection.schema === PROJECT_SESSIONS_SCHEMA ? [] : get("bindings") };
+  const host = workerHostRoutes(topicWorkspace ? "group" : projection.schema === PROJECT_SESSIONS_SCHEMA ? "project" : "peer");
   if (topicWorkspace) {
-    assertGroupHostRoutes({ ...host, channels: { telegram: { groups: get("channels.telegram.groups") } } },
+    assertGroupHostRoutes(host,
       workspace, workspaceId, projection.bindings.filter(b => b.topicDomain || b.groupDomain));
     const peers = projection.bindings.filter(isMainPeer);
     if (peers.length) assertPeerHostRoutes(host, workspace, workspaceId, peers);

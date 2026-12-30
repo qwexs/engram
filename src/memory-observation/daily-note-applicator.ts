@@ -426,7 +426,7 @@ export class DailyNoteCanaryApplicator {
     if (!this.acquireLease(leaseToken, now)) return { status: "busy" };
     let claimed: DailyNoteConsumerQueueRecordV1 | null = null;
     try {
-      this.reconcileSuperseded(policy, now);
+      this.recoverAndReconcile(policy, now);
       claimed = this.claimNext(policy, now);
       if (!claimed) return { status: "idle" };
       this.fault?.("after_claim");
@@ -443,10 +443,11 @@ export class DailyNoteCanaryApplicator {
     const policy = this.resolveActivePolicy();
     if (!policy) return null;
     const queued = this.listQueue()
-      .filter((record) => (record.status === "queued"
+      // Preview recovery without touching the queue. Only the lease owner may
+      // turn this candidate back into work; a live worker still returns busy.
+      .map((record) => this.recoveryCandidate(record))
+      .filter((record) => (record.status === "queued" || record.status === "qmd_pending")
         && (this.queueMatchesPolicy(record, policy) || this.queueNeedsSupersededDisposition(record, policy)))
-        || (record.status === "qmd_pending"
-          && (this.queueMatchesPolicy(record, policy) || this.queueNeedsSupersededDisposition(record, policy))))
       .map((record) => ({
         record,
         dueAt: record.status === "qmd_pending" ? (record.nextAttemptAt ?? record.updatedAt) : record.updatedAt,
@@ -757,7 +758,6 @@ export class DailyNoteCanaryApplicator {
   }
 
   private claimNext(policy: DailyNoteCanaryPolicy, now: Date): DailyNoteConsumerQueueRecordV1 | null {
-    this.recoverClaims(now);
     const selected = this.listQueue().filter((record) => (record.status === "queued"
       || (record.status === "qmd_pending" && Date.parse(record.nextAttemptAt ?? record.updatedAt) <= now.getTime()))
       && this.queueMatchesPolicy(record, policy))
@@ -789,10 +789,25 @@ export class DailyNoteCanaryApplicator {
     }
   }
 
-  private reconcileSuperseded(policy: DailyNoteCanaryPolicy, now: Date): void {
-    for (const record of this.listQueue()) {
+  private recoveryCandidate(record: DailyNoteConsumerQueueRecordV1): DailyNoteConsumerQueueRecordV1 {
+    if (record.status !== "claimed") return record;
+    return {
+      ...record,
+      status: record.phase === "qmd" ? "qmd_pending" : "queued",
+      claimedAt: null,
+      claimToken: null,
+      reasonCode: "worker_claim_recovered",
+    };
+  }
+
+  private recoverAndReconcile(policy: DailyNoteCanaryPolicy, now: Date): void {
+    for (const current of this.listQueue()) {
+      const record = this.recoveryCandidate(current);
       if (this.queueNeedsSupersededDisposition(record, policy)) {
         this.finishQueue(record, "policy_superseded_before_apply", now);
+      } else if (current.status === "claimed" && this.queueMatchesPolicy(record, policy)) {
+        record.updatedAt = now.toISOString();
+        writeAtomic(this.queuePath(record.observationId), `${JSON.stringify(record, null, 2)}\n`);
       }
     }
   }
@@ -816,21 +831,6 @@ export class DailyNoteCanaryApplicator {
       && observation.schema !== "engram.memory-observation.v1"
       && !allowsObservationPolicy(policy, observation);
     return predatesPolicy || scopeWasRebound || batchPolicyWasReplaced;
-  }
-
-  private recoverClaims(now: Date): void {
-    for (const current of this.listQueue()) {
-      if (current.status !== "claimed") continue;
-      const recovered: DailyNoteConsumerQueueRecordV1 = {
-        ...current,
-        status: current.phase === "qmd" ? "qmd_pending" : "queued",
-        updatedAt: now.toISOString(),
-        claimedAt: null,
-        claimToken: null,
-        reasonCode: "worker_claim_recovered",
-      };
-      writeAtomic(this.queuePath(recovered.observationId), `${JSON.stringify(recovered, null, 2)}\n`);
-    }
   }
 
   private requeue(claimed: DailyNoteConsumerQueueRecordV1, reasonCode: string, now: Date): DailyNoteApplicatorResult {

@@ -811,3 +811,50 @@ test("two project sessions write one diary once per observation, with independen
   }
   expect(count(readFileSync(join(dir, "2026-08-27.md"), "utf8"), "<!-- engram-entry:sha256:")).toBe(2);
 });
+
+test("a lone crashed claim wakes its scope, respects the worker lease and recovers exactly once", async () => {
+  const root = workspace(), value = observation();
+  persist(root, value);
+  const consumer = new DailyNoteCanaryApplicator({ workspace: root, resolveActivePolicy: () => policy() });
+  const start = "2026-08-26T21:32:00.000Z";
+  consumer.reconcile(new Date(start));
+  const path = join(consumer.root, "consumers/daily-note/queue", value.observationId.slice(7) + ".json");
+  const claimed = { ...consumer.listQueue()[0], status: "claimed", claimedAt: start, claimToken: "original" };
+  writeFileSync(path, JSON.stringify(claimed));
+  const lock = join(consumer.root, "locks/daily-note-consumer.worker");
+  mkdirSync(lock, { recursive: true });
+  const expiresAt = "2026-08-26T21:37:00.000Z";
+  writeFileSync(join(lock, "lease.json"), JSON.stringify({ ownerToken: "original", expiresAt }));
+  expect(consumer.nextDueAt()?.toISOString()).toBe(start);
+  expect((await consumer.processOne(new Date(start))).status).toBe("busy");
+  expect(consumer.listQueue()[0]).toEqual(claimed);
+  const other = new DailyNoteCanaryApplicator({ workspace: root, resolveActivePolicy: () =>
+    policy({ exactScope: {...scope, runtimeSessionKey: "agent:main:telegram:direct:100000002"} }) });
+  expect(other.nextDueAt()).toBeNull();
+  expect((await other.processOne(new Date(expiresAt))).status).toBe("idle");
+  expect(consumer.listQueue()[0]).toEqual(claimed);
+  expect((await consumer.processOne(new Date(expiresAt))).status).toBe("applied");
+  expect(consumer.nextDueAt()).toBeNull();
+  expect((await consumer.processOne(new Date(expiresAt))).status).toBe("idle");
+  expect(consumer.listQueue()[0]?.attempt).toBe(1);
+});
+
+test("lone crashed QMD claim preserves retry date and superseded policy is reconciled under lease", async () => {
+  const root = workspace(), value = observation();
+  persist(root, value);
+  let live = policy();
+  const consumer = new DailyNoteCanaryApplicator({ workspace: root, resolveActivePolicy: () => live });
+  const start = "2026-08-26T21:32:00.000Z", retry = "2026-08-26T21:50:00.000Z";
+  consumer.reconcile(new Date(start));
+  const path = join(consumer.root, "consumers/daily-note/queue", value.observationId.slice(7) + ".json");
+  const claimed = { ...consumer.listQueue()[0], status: "claimed", claimedAt: start, claimToken: "original", phase: "qmd", nextAttemptAt: retry };
+  writeFileSync(path, JSON.stringify(claimed));
+  expect(consumer.nextDueAt()?.toISOString()).toBe(retry);
+  expect((await consumer.processOne(new Date(start))).status).toBe("idle");
+  expect(consumer.listQueue()[0]).toMatchObject({ status: "qmd_pending", nextAttemptAt: retry, attempt: 0 });
+  writeFileSync(path, JSON.stringify(claimed));
+  live = policy({ applyAfter: retry });
+  expect(consumer.nextDueAt()).not.toBeNull();
+  expect((await consumer.processOne(new Date(retry))).status).toBe("idle");
+  expect(consumer.listQueue()[0]).toMatchObject({ status: "terminal", reasonCode: "policy_superseded_before_apply" });
+});

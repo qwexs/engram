@@ -13,7 +13,12 @@ export function isMainSelfReceipt(projection: Projection, scope: Record<string, 
 }
 
 function exemptFromDomain(name: string, receipt: Record<string, any>, projection?: Projection): boolean {
-  if (!projection || !isMainSelfReceipt(projection, receipt.scope)) return false;
+  if (!projection) return false;
+  const scope = receipt.scope;
+  const direct = projection.workspaceId === "main" && projection.schema === "engram.memory-observation-rollout.v6"
+    && scope?.workspaceId === "main" && scope.scopeClass === "self"
+    && /^telegram:[0-9]+$/.test(scope.scopeId) && scope.runtimeSessionKey === "agent:main:telegram:direct:" + scope.scopeId.slice(9);
+  if (!direct && !isMainSelfReceipt(projection, scope)) return false;
   const ref = receipt.sourceObservationRef;
   if (receipt.schema !== "engram.memory-apply-receipt.v1" || receipt.consumer !== "daily-note"
     || receipt.status !== "applied" || receipt.canonicalMutation !== true
@@ -29,7 +34,8 @@ function exemptFromDomain(name: string, receipt: Record<string, any>, projection
  * Even future retries take the full path. Unknown/corrupt state never means idle.
  * Concurrent arrivals are left untouched and picked up on the next cron tick.
  */
-export function memoryBatchIsIdle(workspace: string, includeDomains: boolean, projection?: Projection): boolean {
+export function memoryBatchIsIdle(workspace: string, includeDomains: boolean, projection?: Projection,
+  blocked?: (observation: Record<string,any>) => boolean): boolean {
   const root = join(workspace, "memory-state/memory-observation");
   function records(directory: string): Map<string, Record<string, any>> {
     let names: string[];
@@ -48,11 +54,21 @@ export function memoryBatchIsIdle(workspace: string, includeDomains: boolean, pr
     const evaluator = records(join(root, "v1/queues/evaluator"));
     if ([...evaluator.values()].some(row => row.schema !== "engram.memory-observation-ledger-queue.v1" || row.status !== "terminal")) return false;
     const daily = records(join(root, "v1/consumers/daily-note/queue"));
-    if ([...daily.values()].some(row => row.schema !== "engram.memory-observation-consumer-queue.v1" || row.status !== "terminal")) return false;
+    let batch: ReturnType<typeof records> | undefined;
+    for (const [name,row] of daily) {
+      if (row.schema !== "engram.memory-observation-consumer-queue.v1") return false;
+      if (row.status === "terminal") continue;
+      if (!blocked || row.status !== "qmd_pending" || row.phase !== "qmd"
+        || row.reasonCode !== "qmd_binding_unavailable" || row.claimToken !== null || row.claimedAt !== null
+        || row.observationId !== "sha256:" + name.slice(0,-5)) return false;
+      batch ??= records(join(root, "v1/observations/batch"));
+      const observation = batch.get(name);
+      if (!observation || observation.observationId !== row.observationId || !blocked(observation)) return false;
+    }
 
     // Interrupted publication may leave a source without its queue entry.
     if (missing(records(join(root, "v1/envelopes")), evaluator)
-      || [...records(join(root, "v1/observations/batch"))].some(([name, value]) =>
+      || [...(batch ?? records(join(root, "v1/observations/batch")))].some(([name, value]) =>
         !daily.has(name) && (value.observationId !== "sha256:" + name.slice(0,-5)
           || !persistedDailyEffectProof(workspace,value).verified))
       || missing(records(join(root, "v1/observations/typed")), daily)) return false;

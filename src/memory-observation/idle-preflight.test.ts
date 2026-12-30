@@ -100,6 +100,9 @@ test("v6 main excludes only attributable self receipts; outstanding dirty recove
     canonicalMutation:true, sourceObservationRef:ref, destinationEntryId:entry, operationId:op,
     receiptId:sha256("engram.memory-apply-receipt.v1\0" + op), scope };
   const put = (changes: object) => writeFileSync(join(dir, op.slice(7) + ".json"), JSON.stringify({...receipt,...changes}));
+  const direct = {...scope, runtimeSessionKey:"agent:main:telegram:direct:42"};
+  put({scope:{...direct,scopeId:"telegram:42"}}); expect(idle()).toBe(true);
+  put({scope:{...direct,scopeId:"telegram:43"}}); expect(idle()).toBe(false);
   put({});
   expect(idle()).toBe(true);
   expect(f.idle()).toBe(false);
@@ -114,4 +117,19 @@ test("v6 main excludes only attributable self receipts; outstanding dirty recove
   put({});
   f.put(domain + "receipts", {});
   expect(idle()).toBe(false);
+});
+
+test("only blocked, unclaimed QMD work may wait; probe again next wake", () => {
+  const f = fixture(), observationId = "sha256:" + key.slice(0,-5);
+  const row = {schema:"engram.memory-observation-consumer-queue.v1", observationId,
+    status:"qmd_pending", phase:"qmd", reasonCode:"qmd_binding_unavailable", claimToken:null, claimedAt:null};
+  const put = (change: object) => f.put(mo+"v1/consumers/daily-note/queue",{...row,...change});
+  const idle = (blocked=true) => memoryBatchIsIdle(f.workspace,true,undefined,()=>blocked);
+  put({}); expect(idle()).toBe(false);
+  f.put(mo+"v1/observations/batch",{observationId});
+  expect(idle()).toBe(true);
+  expect(idle(false)).toBe(false);
+  for (const change of [{status:"claimed"},{claimToken:"active"},{reasonCode:"error"},{status:"queued"}]) {
+    put(change); expect(idle()).toBe(false);
+  }
 });

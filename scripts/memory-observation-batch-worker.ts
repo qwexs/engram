@@ -150,7 +150,20 @@ function workerReadback() {
   }
   return report;
 }
-if (memoryBatchIsIdle(workspace, topicWorkspace, projection)) {
+const parkedKeys = new Set<string>();
+function parkedForWake(observation: Record<string,any>): boolean {
+  const scope = admittedScope(observation);
+  const resolver = dailyNote?.qmdBinding;
+  if (!scope || scope.scopeClass !== "self" || !resolver || !("resolver" in resolver)) return false;
+  const key = scope.runtimeSessionKey;
+  if (!parkedKeys.has(key) && familyQmdBlocked(workspaceId,key,projection.bindings,
+    () => resolveCanaryQmdRuntimeBinding({workspace,runtimeSessionKey:key,timezone:dailyNote!.timezone,
+      destinationAt:observation.completedAt,resolver,context:resolveQmdContext({value:workspace,source:"explicit"})}))) {
+    parkedKeys.add(key);
+  }
+  return parkedKeys.has(key);
+}
+if (memoryBatchIsIdle(workspace, topicWorkspace, projection, parkedForWake)) {
   const idle = { status: "idle" };
   // Indexing completes outside this Worker. An empty evaluator queue must not
   // prevent later proof/certificate reconciliation of already-written sources.

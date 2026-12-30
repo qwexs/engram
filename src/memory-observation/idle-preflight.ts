@@ -22,9 +22,9 @@ export function memoryBatchIsIdle(workspace: string, includeDomains: boolean): b
     [...source.keys()].some(name => !destination.has(name));
   try {
     const evaluator = records(join(root, "v1/queues/evaluator"));
+    if ([...evaluator.values()].some(row => row.schema !== "engram.memory-observation-ledger-queue.v1" || row.status !== "terminal")) return false;
     const daily = records(join(root, "v1/consumers/daily-note/queue"));
-    if ([...evaluator.values()].some(row => row.schema !== "engram.memory-observation-ledger-queue.v1" || row.status !== "terminal")
-      || [...daily.values()].some(row => row.schema !== "engram.memory-observation-consumer-queue.v1" || row.status !== "terminal")) return false;
+    if ([...daily.values()].some(row => row.schema !== "engram.memory-observation-consumer-queue.v1" || row.status !== "terminal")) return false;
 
     // Interrupted publication may leave a source without its queue entry.
     if (missing(records(join(root, "v1/envelopes")), evaluator)

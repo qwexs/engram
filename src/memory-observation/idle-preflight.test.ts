@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -62,4 +63,24 @@ test("malformed JSON, unknown queue schema and unreadable directory use the full
   writeFileSync(join(f.workspace, mo, "v1/queues/evaluator", key), "{"); expect(f.idle()).toBe(false);
   rmSync(join(f.workspace, mo, "v1/queues/evaluator"), { recursive: true });
   writeFileSync(join(f.workspace, mo, "v1/queues/evaluator"), "not a directory"); expect(f.idle()).toBe(false);
+});
+
+test("active evaluator skips daily scan; terminal evaluator still detects daily work", () => {
+  const f = fixture();
+  const evaluator = mo + "v1/queues/evaluator";
+  const daily = mo + "v1/consumers/daily-note/queue";
+  const schema = "engram.memory-observation-ledger-queue.v1";
+  f.put(evaluator, { schema, status: "queued" });
+  f.put(daily, { schema: "engram.memory-observation-consumer-queue.v1", status: "qmd_pending" });
+  const scans = spyOn(fs, "readdirSync");
+  try {
+    expect(f.idle()).toBe(false);
+    expect(scans).toHaveBeenCalledWith(join(f.workspace, evaluator));
+    expect(scans).not.toHaveBeenCalledWith(join(f.workspace, daily));
+    f.put(evaluator, { schema, status: "terminal" });
+    expect(f.idle()).toBe(false);
+    expect(scans).toHaveBeenCalledWith(join(f.workspace, daily));
+  } finally {
+    scans.mockRestore();
+  }
 });

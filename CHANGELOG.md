@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Worker: recover lone daily claims under the correct lease and scope, retain QMD
+  retry dates, and park missing family collections for one pass without hiding debt.
+  Reduce route probes, repeated queue scans and retired heartbeat checks. Verify
+  daily effects before skipping work; monitor fleet report freshness.
+
 - Support an existing Linux systemd service for staged Memory Observation
   upgrades. The driver uses per-run state, not a second resident supervisor.
   Requires an external invocation, a prepared unit and maintenance-aware RPC.

@@ -24,6 +24,17 @@ lock and reconcile. Never silently bootstrap an old runtime without its RPC.
 > Use the canonical installed scripts; do not make divergent workspace copies.
 > Changelog: [CHANGELOG.md](CHANGELOG.md) · Script reference: [references/scripts.md](references/scripts.md) · Watchdog: [references/watchdog.md](references/watchdog.md)
 
+## Worker incident triage
+
+Separate pending work, missing evidence and retired candidates. A missing queue
+row is not completion. Check both receipt aliases and the exact daily marker and
+body. Never backfill approval fields, widen QMD scope, or mark an archived
+candidate as applied. For explicitly approved retirement, isolate only inactive
+artifacts with a reversible manifest outside active scans; keep daily notes,
+receipts and source accounting intact. Monitor WD-MW-027 independently.
+Recovery of a lone claimed record requires a matching Worker and plugin release;
+follow [upgrade requirements](references/upgrade.md).
+
 ## Quick Start
 
 ```bash

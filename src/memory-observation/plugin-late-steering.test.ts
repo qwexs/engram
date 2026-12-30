@@ -23,11 +23,16 @@ for(const hook of ['agent_turn_prepare','before_prompt_build'])test(`production 
   writeFileSync(join(state,'projection.json'),JSON.stringify({schema:'engram.memory-observation-rollout.v1',workspaceId:'fixture',enabled:true,mode:'shadow',bindings:[{runtimeSessionKey:sessionKey,scopeClass:'self',scopeId:'fixture',requireOwner:true,allowedChannels:['telegram']}],pluginDigest:digest,inference:{provider:'openai',model:'openai/gpt-5.6-sol',evaluateAfter:'2026-08-24T19:00:00Z'},limits:{evidenceTtlHours:72,maxJobs:1000,maxBytes:67108864,maxQueueAgeHours:168,maxAttempts:2,claimTtlSeconds:300,maxInferenceCalls:0},approvedBy:'operator',approvedAt:'2026-08-24T19:00:00Z'}));
   const plugin=await import(bundle),hooks=new Map<string,Function>(),warnings:string[]=[];
   plugin.default.register({config:{agents:{entries:[{id:'fixture',workspace:root}]}},runtime:{},logger:{warn:(s:string)=>warnings.push(s),debug(){},info(){}},on:(name:string,fn:Function)=>hooks.set(name,fn),registerService:(s:any)=>service=s});
-  function capture(id:string,char:string){
-   const message:any={role:'user',idempotencyKey:'channel-user:v1:'+char.repeat(64),content:'Synthetic source '+id,__openclaw:{senderId:'100000001',senderIsOwner:true,transport:{channel:'telegram',messageId:id}}};
+  function capture(id:string,char:string,content='Synthetic source '+id){
+   const message:any={role:'user',idempotencyKey:'channel-user:v1:'+char.repeat(64),content,__openclaw:{senderId:'100000001',senderIsOwner:true,transport:{channel:'telegram',messageId:id}}};
    hooks.get('message_received')!({messageId:id,senderId:'100000001',content:message.content},{sessionKey,channelId:'telegram'});
    hooks.get('before_message_write')!({sessionKey,message},{sessionKey});return message;
   }
+  const command=capture('0','c','/new@fixture_bot extra');
+  await hooks.get(hook)!({currentUserMessageId:command.idempotencyKey,currentUserMessage:command.content},
+   {sessionKey,sessionId:'exact-session',runId:'command-run',trigger:'user'});
+  expect(new AdmissionStore(root,RUNTIME_AUTHORITY).scanCheckpoints().records).toHaveLength(0);
+  expect(warnings).toHaveLength(0);
   const first=capture('1','a');first.__openclaw.steerTargetRunId='previous-run';
   const second=capture('2','b'),store=new AdmissionStore(root,RUNTIME_AUTHORITY);
   const context={sessionKey,sessionId:'exact-session',runId:'next-run',trigger:'user'};

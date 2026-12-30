@@ -450,7 +450,7 @@ async function completeProfileTurn(api: any, event: any, context: any, binding: 
     const run = { sessionKey, sessionId, runId, trigger: "user" };
     safe(api, "profile_turn", () => {
       const received = adapter.captureMessageReceived({ messageId, senderId: actorId,
-        timestamp: message.timestamp }, { sessionKey, channelId: channel }, topic?.actorId);
+        content: message.content ?? message.text, timestamp: message.timestamp }, { sessionKey, channelId: channel }, topic?.actorId);
       if (received.status === "ignored") return received;
       adapter.adoptPersistedUser({ message: user }, { sessionKey });
       adapter.attachRun({ currentUserMessageId: sourceId }, run, topic?.actorId);

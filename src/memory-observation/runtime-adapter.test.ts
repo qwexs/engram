@@ -239,9 +239,25 @@ describe("OpenClaw PR2 runtime adapter", () => {
       ...fixture.receivedContext, sessionKey: "agent:fixture-main:telegram:slash:100000001",
     })).toEqual({ status: "ignored", reason: "native_command_session" });
     expect(new AdmissionStore(root, authority).scanCheckpoints().records).toHaveLength(0);
-    // Slash-shaped content in an ordinary conversation is not a routing signal.
-    expect(runtime.captureMessageReceived({ ...fixture.receivedEvent, content: "/my-document" },
-      fixture.receivedContext)).toEqual({ status: "captured" });
+  });
+
+  test("slash-prefixed turns never enter admission, even on an ordinary session key", () => {
+    const root = workspace();
+    const runtime = adapter({ workspaceRoot: root });
+    const f = hookFixtures();
+    const store = new AdmissionStore(root, authority);
+    for (const content of ["/new", "/reset@my_bot start over", "  /my-document", "\n/custom arg\nmore", "/"]) {
+      expect(runtime.captureMessageReceived({ ...f.receivedEvent, content }, f.receivedContext))
+        .toEqual({ status: "ignored", reason: "slash_command" });
+    }
+    expect(runtime.captureMessageReceived({ ...f.receivedEvent, content: [{ type: "text", text: "/help" }] },
+      f.receivedContext)).toEqual({ status: "ignored", reason: "slash_command" });
+    expect(store.scanCheckpoints().records).toHaveLength(0);
+    expect(() => runtime.adoptPersistedUser(f.persistedEvent, { sessionKey })).toThrow("no trusted inbound capture");
+    expect(store.scanGapReceipts().records).toHaveLength(0);
+    expect(runtime.captureMessageReceived({ ...f.receivedEvent, content: "Try /new or https://example.org" },
+      f.receivedContext).status).toBe("captured");
+    expect(store.scanCheckpoints().records).toHaveLength(1);
   });
 
   test("preserves verified user evidence when successful completion has no assistant text", () => {
@@ -1463,6 +1479,8 @@ test("account-bound peer rejects conflicting sender and account before source ad
     { ...f.receivedContext, senderId: "77" })).toThrow("sender does not match");
   expect(() => runtime.captureMessageReceived(f.receivedEvent,
     { ...f.receivedContext, accountId: "other" })).toThrow("account does not match");
+  expect(runtime.captureMessageReceived({ ...f.receivedEvent, content: "/new" },
+    { ...f.receivedContext, accountId: "default" })).toEqual({ status: "ignored", reason: "slash_command" });
   expect(runtime.captureMessageReceived(f.receivedEvent,
     { ...f.receivedContext, accountId: "default" }).status).toBe("captured");
   Object.assign(f.persistedEvent.message.__openclaw, { senderId: "77", senderIsOwner: false });
